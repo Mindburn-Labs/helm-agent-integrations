@@ -84,8 +84,9 @@ different dispatch path.
 
 - `HELM_KUBECTL_GUARD_MODE=enforce` (default): fail-closed. Kernel
   unreachable, HTTP error, timeout, or malformed verdict → command blocked.
-- `HELM_KUBECTL_GUARD_MODE=observe`: shadow mode for rollout — logs the
-  would-be verdict path and dispatches anyway. Use only while tuning policies.
+- `HELM_KUBECTL_GUARD_MODE=observe` can dispatch when evaluation is unavailable.
+  When the Kernel returns a verdict, the shim follows the same `ALLOW`, `DENY`
+  and `ESCALATE` branches as enforce mode.
 
 ## What this demo does not do
 
