@@ -7,8 +7,8 @@
 [`kubectl-ai`](https://github.com/GoogleCloudPlatform/kubectl-ai) turns natural
 language into live `kubectl` invocations. Its `kubectl` tool executes commands
 through a shell, which means **PATH resolution decides what `kubectl` runs**.
-This demo places a HELM-governed shim at that seam so every LLM-proposed
-cluster operation crosses the Kernel boundary *before* dispatch:
+When the shell resolves `kubectl` to this shim, enforce mode submits the command
+to the configured Kernel before dispatch.
 
 ```text
 kubectl-ai agent loop
@@ -17,14 +17,14 @@ kubectl-ai agent loop
             ├─ parse + classify → read_only | mutating | destructive | exec_channel
             ├─ POST /api/v1/evaluate → ALLOW | DENY | ESCALATE (+ decision/receipt refs)
             ├─ ALLOW      → require refs, attempt exec, mirror attempt to JSONL
-            ├─ ESCALATE   → block (exit 2) until HELM_APPROVAL_REF is supplied
-            ├─ DENY       → block (exit 1), receipt recorded
+            ├─ ESCALATE   → block (exit 2); a retry with an approval ref is evaluated again
+            ├─ DENY       → block (exit 1)
             └─ no verdict → block (fail-closed) in enforce mode
 ```
 
 ## Command classes
 
-| Class | Verbs | Demo policy verdict |
+| Class | Verbs | Sample verdict |
 | --- | --- | --- |
 | `read_only` | get, describe, logs, top, api-resources, version, explain, diff, wait, rollout status/history, config view, auth can-i | `ALLOW` |
 | `mutating` | apply, create, patch, replace, scale, annotate, label, set, expose, autoscale, run, taint, cordon, rollout restart/undo, certificate approve | `ESCALATE` (approval required) |
@@ -41,41 +41,31 @@ these are the demo defaults, not a recommended production posture — a real
 deployment typically DENY-gates destructive verbs per namespace/context rather
 than globally.
 
-## Quickstart (local, no cluster required for the fixture run)
+## Run the offline demo
+
+From this directory, run the shim tests and the checked-in sample scenario:
 
 ```bash
-# 1. Offline fixture check + shim unit tests (this is what CI runs)
 ./run.sh --safe
-
-# 2. Live boundary walkthrough
-cd ../../../helm-ai-kernel && make build
-HELM_ADMIN_API_KEY=local-admin-key \
-HELM_RUNTIME_TENANT_ID=local-demo \
-HELM_RUNTIME_PRINCIPAL_ID=kubectl-ai-agent \
-  ./bin/helm-ai-kernel serve \
-  --policy <this-repo>/policies/policy.kubectl.governed.toml
 ```
 
-Terminal 2 — install the shim and run commands through it:
+The harness checks the sample artifacts without a live Kernel or cluster. The
+sample verifier resolves its reference pack from the integration repository root.
+Kernel `serve --policy` resolves that path from the TOML file’s directory and
+expects a runtime reference pack. The two sample files above belong to the
+offline demo.
 
-```bash
-mkdir -p ~/.local/helm-guard/bin
-ln -sf "$(pwd)/kubectl_guard.py" ~/.local/helm-guard/bin/kubectl
-export PATH="$HOME/.local/helm-guard/bin:$PATH"
-export HELM_API_KEY=local-admin-key
+## Using the shim with a configured Kernel
 
-kubectl get pods                      # ALLOW + receipt, dispatched
-kubectl apply -f deploy.yaml          # ESCALATE, exit 2, approval instructions
-kubectl delete namespace prod         # DENY, exit 1, receipt recorded
-```
+Enforce mode needs a reachable Kernel evaluate endpoint, an API key for the
+tenant, and a runtime policy for the requested actions. An `ALLOW` with decision
+and receipt references permits the shim to invoke the configured `kubectl`.
+An `ESCALATE` blocks the command. If the caller retries with an approval
+reference, the Kernel evaluates the request again.
 
-Approving a held mutation:
-
-```bash
-# Complete the approval ceremony for the printed decision id with your HELM
-# operator flow, then re-run with the approval reference:
-HELM_APPROVAL_REF=<approval-id> kubectl apply -f deploy.yaml
-```
+The repository’s [local Kernel preflight check](../../conformance/helm-76-local-kernel/README.md)
+uses its own runtime policy and an in-process callback. Live Kubernetes dispatch
+and its resulting cluster state require separate verification.
 
 Non-authoritative dispatch-attempt records mirror to
 `~/.helm/kubectl-guard/receipts.jsonl`
@@ -86,26 +76,17 @@ and removes HELM credentials before replacing itself with the real `kubectl`.
 
 ## With kubectl-ai
 
-```bash
-export PATH="$HOME/.local/helm-guard/bin:$PATH"   # shim first
-export HELM_API_KEY=local-admin-key
-export GEMINI_API_KEY=...
-kubectl-ai --quiet "how is nginx doing in my cluster"   # reads flow through, receipts recorded
-kubectl-ai "scale nginx to 3 replicas"                  # ESCALATE blocks the apply
-```
-
-The same shim governs any tool that shells out to `kubectl` (kubectl-ai's
-`kubectl` *and* `bash` tools, Claude Code, Cursor, ad-hoc scripts) — PATH is
-the chokepoint. Tools that talk to the API server through client-go instead of
-the kubectl binary are **not** covered by this shim; they need an SDK-level
-boundary (see the TypeScript/Python `withHelmBoundary` wrappers).
+The shim applies to commands for which the agent’s shell resolves `kubectl`
+to this executable. Clients that call the Kubernetes API directly use a
+different dispatch path.
 
 ## Modes and failure behavior
 
 - `HELM_KUBECTL_GUARD_MODE=enforce` (default): fail-closed. Kernel
   unreachable, HTTP error, timeout, or malformed verdict → command blocked.
-- `HELM_KUBECTL_GUARD_MODE=observe`: shadow mode for rollout — logs the
-  would-be verdict path and dispatches anyway. Use only while tuning policies.
+- `HELM_KUBECTL_GUARD_MODE=observe` can dispatch when evaluation is unavailable.
+  When the Kernel returns a verdict, the shim follows the same `ALLOW`, `DENY`
+  and `ESCALATE` branches as enforce mode.
 
 ## What this demo does not do
 
