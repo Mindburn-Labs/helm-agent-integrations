@@ -1,43 +1,47 @@
-# Patch and minor updates arrive as one grouped PR per ecosystem; majors come
-# one PR each. Runtime dependency updates are committed as `fix(deps)`, so
-# auto-tag.yml@v2 cuts a patch release for them; dev dependencies and actions
-# use `chore`/`ci` and release nothing.
+# One weekly pull request for every package manager (Mindburn-Labs/helm-tracker#278).
+# Security updates are not grouped with it and still arrive as they are found.
 version: 2
+multi-ecosystem-groups:
+  weekly:
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
 updates:
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: ci
-      include: scope
-    groups:
-      patch-and-minor:
-        update-types: [patch, minor]
-
+    patterns: ['*']
+    multi-ecosystem-group: weekly
   - package-ecosystem: npm
     directories: ['**/*']
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: fix
-      prefix-development: chore
-      include: scope
-    groups:
-      patch-and-minor:
-        update-types: [patch, minor]
-
+    patterns: ['*']
+    multi-ecosystem-group: weekly
+    ignore:
+      # The packages support Node 22, so its types stay on 22.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: pip
     directories: ['**/*']
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: fix
-      prefix-development: chore
-      include: scope
-    groups:
-      patch-and-minor:
-        update-types: [patch, minor]
+    patterns: ['*']
+    multi-ecosystem-group: weekly
+    ignore:
+      # The Python package supports 3.9 (helm-boundary-check.yml); these need 3.10.
+      # A ruff minor release adds default rules; 0.17 reports 96 errors here.
+      - dependency-name: ruff
+        update-types: ['version-update:semver-minor']
+      - dependency-name: build
+        versions: ['>=1.5']
+      - dependency-name: mypy
+        update-types: ['version-update:semver-major']
+      - dependency-name: pytest
+        update-types: ['version-update:semver-major']
+      - dependency-name: setuptools
+        versions: ['>=83']
+      - dependency-name: twine
+        update-types: ['version-update:semver-major']
+  - package-ecosystem: docker
+    directories: ['/workers/*']
+    patterns: ['*']
+    multi-ecosystem-group: weekly
