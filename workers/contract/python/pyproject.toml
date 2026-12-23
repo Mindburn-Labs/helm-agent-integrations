@@ -8,7 +8,7 @@ authors = [{ name = "Mindburn Labs", email = "oss@mindburn.org" }]
 dependencies = ["jsonschema==4.26.0"]
 
 [build-system]
-requires = ["setuptools==80.9.0"]
+requires = ["setuptools==82.0.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

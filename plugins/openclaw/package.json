@@ -14,8 +14,8 @@
     "test": "node --test --test-timeout=15000 test/*.test.mjs",
     "check": "node --check src/index.mjs && node --check src/runtime.mjs && node --check src/config.mjs && npm test"
   },
-  "peerDependencies": {"openclaw": "2026.9.6"},
-  "devDependencies": {"openclaw": "2026.9.6"},
-  "dependencies": {"@openclaw/ai": "2026.9.6", "@modelcontextprotocol/sdk": "1.31.0"},
+  "peerDependencies": {"openclaw": "2026.12.16"},
+  "devDependencies": {"openclaw": "2026.12.16"},
+  "dependencies": {"@openclaw/ai": "2026.12.16", "@modelcontextprotocol/sdk": "1.32.3"},
   "repository": {"type": "git", "url": "https://github.com/Mindburn-Labs/helm-agent-integrations", "directory": "plugins/openclaw"}
 }

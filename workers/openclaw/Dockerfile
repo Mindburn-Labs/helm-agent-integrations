@@ -1,6 +1,6 @@
 # Node image identity is from the upstream enterprise runtime's pinned source.
 # npm engine-strict verifies the actual binary meets OpenClaw's published floor.
-FROM node:24-bookworm-slim@sha256:3638d9a6fe4030bd716be989438248074489337ba3275657f93595428be4fc03 AS sdk
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS sdk
 WORKDIR /worker
 COPY contract/ts /worker/contract/ts
 RUN cd /worker/contract/ts && npm ci --ignore-scripts && npm run build
@@ -9,7 +9,7 @@ RUN cd /worker/openclaw && npm ci --ignore-scripts --engine-strict
 COPY openclaw/*.mjs /worker/openclaw/
 RUN cd /worker/openclaw && npm run check
 
-FROM python:3.12-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HOME=/tmp
 WORKDIR /worker
 COPY --from=sdk /usr/local/bin/node /usr/local/bin/node

@@ -1,11 +1,11 @@
-FROM node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS sdk
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS sdk
 WORKDIR /worker
 COPY contract/ts /worker/contract/ts
 RUN cd /worker/contract/ts && npm ci && npm run build
 COPY claude-agent-sdk /worker/claude-agent-sdk
 RUN cd /worker/claude-agent-sdk && npm ci --ignore-scripts && npm run check
 
-FROM python:3.12-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HOME=/tmp
 WORKDIR /worker
 COPY --from=sdk /usr/local/bin/node /usr/local/bin/node
