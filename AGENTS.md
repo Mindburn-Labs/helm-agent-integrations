@@ -23,4 +23,5 @@ Checks that need no network: `python3 scripts/generate_samples.py --check`,
 `python3 scripts/verify_samples.py` and
 `python3 -m unittest discover packages/python/helm_tool_wrapper/tests`.
 
-Merge only on a green `ci / gate`; never move a published tag or package version.
+Merge only on a green `ci / gate`. Never bypass a check, force-push or delete `main`, or
+move a published tag or package version.
