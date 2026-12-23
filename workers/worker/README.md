@@ -1,7 +1,7 @@
 # HELM worker
 
-One small loop that runs any organization. It speaks Anthropic Messages and OpenAI Responses, and
-its only tools are the ones the HELM gateway lists and the episode allows. It holds no provider key.
+One small loop that runs any organization. It speaks Anthropic Messages, OpenAI Responses and
+OpenAI Chat Completions, and its only tools are the ones the HELM gateway lists and the episode allows. It holds no provider key.
 How to run an organization is not in this image: the control plane sends it as the `instructions` of the seat. Each
 session except an evaluation writes the SHA-256 of that text into the task stream, so a result can be traced to the exact
 words. Do not send that text to the seat of an evaluator: the worker does not filter it.
@@ -10,13 +10,16 @@ words. Do not send that text to the seat of an evaluator: the worker does not fi
 | --- | --- |
 | `helm_worker/engine.py` | The loop, the hard stops and the retries. |
 | `helm_worker/tools.py` | The client of the HELM tool server. |
-| `helm_worker/models.py` | The two APIs: the request, the stream, the turn that goes back. |
+| `helm_worker/models.py` | The three APIs: the request, the stream, the turn that goes back. |
 
 ## What it guarantees
 
 - Calls go out one at a time and in order. When the contract says stop, the rest of the batch is not sent.
 - Only a whole answer is acted on. No call of a refused or cut-off answer leaves the worker, and none with
   malformed arguments.
+- Over Chat Completions the worker sends the output limit as `max_tokens`, so a model that takes only
+  `max_completion_tokens` refuses the call. It never sends reasoning text back, because the gateway refuses
+  that member. A model that needs its reasoning back must use another API.
 - When the answer to a tool call is lost, the worker sends the same request again, because the gateway
   answers a repeat inside one episode with the original attempt. If that fails too, the outcome is open
   (`EFFECT_OUTCOME_PENDING`), never "nothing happened", and no later failure, refusal or deadline hides it.

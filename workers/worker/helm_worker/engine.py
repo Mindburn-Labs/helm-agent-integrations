@@ -24,7 +24,7 @@ from helm_worker_contract import (
 )
 from helm_worker_runtime import EpisodeFailed, Session
 
-from .models import DIALECTS, Answer, Call, Messages, Responses, StreamError, Turn
+from .models import DIALECTS, Answer, Call, Dialect, StreamError, Turn
 from .tools import HelmTools
 
 MAX_TURNS = 60
@@ -110,9 +110,7 @@ def _pause(response: httpx.Response) -> float | None:
         return None
 
 
-async def _once(
-    http: httpx.AsyncClient, dialect: Messages | Responses, url: str, body: bytes
-) -> Turn:
+async def _once(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes) -> Turn:
     first_word = asyncio.get_running_loop().time() + FIRST_WORD_SECONDS
     try:
         headers = {"Content-Type": "application/json"}
@@ -135,9 +133,7 @@ async def _once(
         await response.aclose()
 
 
-async def _ask(
-    http: httpx.AsyncClient, dialect: Messages | Responses, url: str, body: bytes
-) -> Turn:
+async def _ask(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes) -> Turn:
     """One answer: a lost one is asked for once more, and a provider that is down is waited for."""
     failures = waits = 0
     while True:
