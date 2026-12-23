@@ -11,6 +11,7 @@ import hashlib
 import json
 import ssl
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -24,7 +25,7 @@ from helm_worker_contract import (
 )
 from helm_worker_runtime import EpisodeFailed, Session
 
-from .models import DIALECTS, Answer, Call, Dialect, StreamError, Turn
+from .models import CUT_OFF, DIALECTS, Answer, Call, Dialect, StreamError, Turn
 from .tools import HelmTools
 
 MAX_TURNS = 60
@@ -214,6 +215,10 @@ async def _work(session: Session, http: httpx.AsyncClient, helm: HelmTools) -> N
         if len(body) > MAX_REQUEST_BYTES:
             last_turn = min(last_turn, turn_number + LAST_TURNS)
         turn = await _ask(http, dialect, episode.model.base_url + dialect.path, body)
+        # Some servers call an answer whole although it used up its tokens.
+        if turn.stop == "done" and turn.used >= episode.model.max_output_tokens:
+            turn.stop = "length"
+            turn.calls = [replace(c, problem=c.problem or CUT_OFF) for c in turn.calls]
         if turn.stop == "refusal":
             # Partial text of a refused answer is not used, and no call of it is sent.
             raise EpisodeFailed("MODEL_REFUSED", "The model refused this work.")

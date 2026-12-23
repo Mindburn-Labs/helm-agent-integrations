@@ -189,12 +189,25 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in tools.sent], ["helm_work_report"])
         first, second = self.requests
         # The gateway refuses a member outside its closed list.
-        self.assertEqual(set(first), {"model", "max_tokens", "messages", "tools", "stream"})
+        self.assertEqual(
+            set(first), {"model", "max_tokens", "messages", "tools", "stream", "stream_options"}
+        )
         self.assertEqual([m["role"] for m in first["messages"]], ["system", "user"])
         self.assertEqual(second["messages"][:2], first["messages"])
         self.assertEqual(
             second["messages"][3], {"role": "tool", "tool_call_id": "c1", "content": CUT_OFF}
         )
+
+    async def test_a_cut_that_a_server_calls_whole_is_not_sent(self) -> None:
+        # Some servers say `tool_calls` for an answer that used up its tokens, and close its JSON.
+        api = "openai-chat-completions"
+        model = {**document()["model"], "api": api}
+        full = {"choices": [], "usage": {"completion_tokens": model["max_output_tokens"]}}
+        cut = chat(part('{"to": "a"}', "helm_mail_send", index=0, id="c1"), usage=False)
+        done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c2"))
+        tools = Tools()
+        await self.work([sse(*cut, full), sse(*done)], tools, model=model)
+        self.assertEqual([name for name, _ in tools.sent], ["helm_work_report"])
 
     async def test_whole_json_of_a_cut_off_answer_is_not_sent(self) -> None:
         # The arguments can parse although the model wanted to write more calls or more text.
@@ -693,6 +706,27 @@ class ChatTest(unittest.TestCase):
         bare = self.calls(part("{}", "one"), part("{}", "two"))
         self.assertEqual([name for _, name, _ in bare], ["one", "two"])
 
+    def test_no_call_gets_the_arguments_of_another(self) -> None:
+        # All with the index 0 and no id, or one id for both. The first call has no arguments.
+        for more in ({"index": 0}, {"index": 0, "id": "a"}):
+            deltas = (part("", "one", **more), part('{"x": 1}', "two", **more))
+            calls = self.calls(*deltas)
+            self.assertEqual([call[1:] for call in calls], [("one", {}), ("two", {"x": 1})])
+            self.assertEqual(len({call[0] for call in calls}), 2)
+        # Both names first, then the arguments by id.
+        deltas = (
+            part("", "one", index=0, id="a"),
+            part("", "two", index=0, id="b"),
+            part('{"x": 1}', index=0, id="a"),
+            part('{"y": 2}', index=0, id="b"),
+        )
+        self.assertEqual(self.calls(*deltas), [("a", "one", {"x": 1}), ("b", "two", {"y": 2})])
+
+    def test_an_empty_closing_piece_is_no_call(self) -> None:
+        closing = {"tool_calls": [{"id": None, "function": {"name": None, "arguments": ""}}]}
+        self.assertEqual(self.calls(part("{}", "t", index=0, id="a"), closing), [("a", "t", {})])
+        self.assertEqual(self.calls({"content": "Hi"}, closing, stop="stop"), [])
+
     def test_a_missing_id_is_made_and_used_on_both_sides(self) -> None:
         dialect = DIALECTS["openai-chat-completions"]
         turn = self.read(chat(part("", "t", index=0), part("{}", "t", index=1, id="")))
@@ -704,7 +738,11 @@ class ChatTest(unittest.TestCase):
         self.assertEqual([m["tool_call_id"] for m in history[2:4]], sent)
         self.assertEqual(history[1]["content"], "")
         self.assertEqual(history[1]["tool_calls"][0]["function"]["arguments"], "{}")
-        self.assertEqual(history[4], {"role": "user", "content": "Go on."})
+        # Some templates refuse a user message after a tool result, so the note goes into the result.
+        self.assertEqual([m["content"] for m in history[2:]], ["ok", "ok\n\nGo on."])
+        history = dialect.start("Goal")
+        dialect.extend(history, self.read(chat({"content": "Hi"}, stop="stop")), [], "Go on.")
+        self.assertEqual(history[-1], {"role": "user", "content": "Go on."})
 
     def test_cut_off_and_malformed_calls_have_a_problem(self) -> None:
         for raw, stop, problem in (

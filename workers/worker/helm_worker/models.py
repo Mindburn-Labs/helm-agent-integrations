@@ -48,6 +48,7 @@ class Turn:
     text: str = ""
     calls: list[Call] = field(default_factory=list)
     stop: Literal["done", "length", "refusal"] = "done"
+    used: int = 0  # output tokens, where the answer says it
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +280,7 @@ class Chat:
                 for t in tools
             ],
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
 
     def read(self, events: Iterable[dict[str, Any]]) -> Turn:
@@ -290,6 +292,8 @@ class Chat:
         for event in events:
             if error := event.get("error"):
                 raise StreamError(str(error.get("code") if isinstance(error, dict) else "error"))
+            # Some servers count in every piece and give the total last.
+            turn.used = (event.get("usage") or {}).get("completion_tokens") or turn.used
             for choice in event.get("choices") or []:  # the piece with the usage has none
                 stop = choice.get("finish_reason") or stop
                 delta = choice.get("delta") or {}
@@ -299,10 +303,18 @@ class Chat:
                     index, ident = piece.get("index"), piece.get("id")
                     function = piece.get("function") or {}
                     name, raw = function.get("name"), function.get("arguments") or ""
-                    call = at.get(index)
-                    # Some servers give each call the index 0 or no index. A name with a new id, or
-                    # with neither id nor index, starts the next call.
-                    other = call and (ident != call["id"] if ident else index is None)
+                    # A piece without an index belongs to the last call, one with only an id to its call.
+                    call = at.get(index) if index is not None else (pieces[-1] if pieces else None)
+                    if ident and not name:
+                        call = next((c for c in pieces if c["id"] == ident), call)
+                    if call is None and not name and not raw:
+                        continue  # a closing piece that carries nothing
+                    # Some servers give each call the index 0 or no index. Another name, a name with a
+                    # new id, or a name with neither id nor index, starts the next call.
+                    other = call and (
+                        (call["name"] and name != call["name"])
+                        or (ident != call["id"] if ident else index is None)
+                    )
                     if call is None or (name and other):
                         call = at[index] = {"id": ident or "", "name": "", "arguments": ""}
                         pieces.append(call)
@@ -324,7 +336,9 @@ class Chat:
             if turn.stop == "length":
                 problem = CUT_OFF
             # Nine letters and digits: the one form of an id that every server takes.
-            ident = call["id"] or uuid4().hex[:9]
+            ident = call["id"]
+            if not ident or any(ident == made["id"] for made in native):
+                ident = uuid4().hex[:9]
             raw = json.dumps(arguments) if problem else call["arguments"] or "{}"
             function = {"name": call["name"], "arguments": raw}
             native.append({"id": ident, "type": "function", "function": function})
@@ -342,7 +356,10 @@ class Chat:
         history.extend(
             {"role": "tool", "tool_call_id": a.call.id, "content": a.text} for a in answers
         )
-        if note:
+        # The templates of some models refuse a user message after a tool result.
+        if note and history[-1]["role"] != "assistant":
+            history[-1] = {**history[-1], "content": f"{history[-1]['content']}\n\n{note}"}
+        elif note:
             history.append({"role": "user", "content": note})
 
 
