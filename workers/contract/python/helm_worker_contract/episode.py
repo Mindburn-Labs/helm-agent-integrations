@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .constants import (
     EPISODE_MEDIA_TYPE,
@@ -71,6 +72,7 @@ class Episode:
     acceptance: Mapping[str, Any] = field(default_factory=dict)
     budget: Mapping[str, Any] = field(default_factory=dict)
     evaluation: Mapping[str, str] | None = None
+    settle: bool = False
 
     def seconds_left(self, now: datetime | None = None) -> float:
         return (self.deadline - (now or datetime.now(timezone.utc))).total_seconds()
@@ -88,7 +90,10 @@ def parse_rfc3339(value: str) -> datetime:
     text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     # datetime.fromisoformat before 3.11 accepts only 3 or 6 fractional digits.
     text = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), text, count=1)
-    return datetime.fromisoformat(text).astimezone(timezone.utc)
+    try:
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except OverflowError as exc:  # the first or the last hours that a datetime can hold
+        raise ValueError(f"not a time that can be used: {value!r}") from exc
 
 
 def parse_episode(value: object) -> Episode:
@@ -102,9 +107,11 @@ def parse_episode(value: object) -> Episode:
     assert isinstance(value, dict)
     try:
         deadline = parse_rfc3339(value["deadline"])
+        if clock := value.get("context", {}).get("helm_clock"):
+            parse_rfc3339(clock["now"])
     except ValueError as exc:
         raise EpisodeError(
-            "INVALID_EPISODE", "episode deadline is not an RFC 3339 instant", [str(exc)]
+            "INVALID_EPISODE", "an episode time is not an RFC 3339 instant", [str(exc)]
         ) from exc
     seat = value["seat"]
     tools = value["tools"]
@@ -115,6 +122,8 @@ def parse_episode(value: object) -> Episode:
         work_item_id=value["work_item_id"],
         continuation=value.get("continuation", 0),
         evaluation=value.get("evaluation"),
+        # An evaluator judges one report. It has no other work to go on with.
+        settle=value.get("open_outcomes") == "settle" and "evaluation" not in value,
         organization_id=organization.get("id", ""),
         organization_version_id=organization.get("version_id", ""),
         seat=Seat(
@@ -186,6 +195,40 @@ def bound_targets(episode: Episode) -> dict[str, str]:
     return targets
 
 
+STOP = (
+    'When a tool returns status "escalated", '
+    "a human must decide first: stop, and do not retry, work around it, or call other tools."
+)
+SETTLE = (
+    'Status "escalated" means that a person must decide first. Status "reconciling" or "unknown" '
+    "means that HELM does not know yet whether the act happened. In both cases do not repeat the "
+    "act in any form, do not work around it, and tell nobody that it is done. Leave that one thing "
+    "open, name it in your report, and go on with the rest of the work."
+)
+
+
+def _clock_rule(clock: dict[str, str]) -> str:
+    zone, now = None, parse_rfc3339(clock["now"])
+    try:
+        # A name from outside is shown only when it is a real one, so no sentence comes in with it.
+        zone = ZoneInfo(clock["time_zone"])
+        now = now.astimezone(zone)
+    except (KeyError, ValueError, OSError):
+        pass
+    return (
+        f"- This session starts on {now.strftime('%A')}, {now.isoformat(timespec='seconds')}"
+        + (f", in the time zone {zone}. " if zone else ". ")
+        + "Take the day and the time from this line and from the times that HELM gives you, never from "
+        "your own belief. "
+        + (
+            'A word such as "today" means the day in that time zone, unless the person names another place.'
+            if zone
+            else "The time zone of the organization is not known here. Look for it in what you know about "
+            "the organization before you name a day or an hour."
+        )
+    )
+
+
 def build_prompts(episode: Episode) -> tuple[str, str]:
     """The system prompt and first user message every adapter gives its model."""
     who = f'seat "{episode.seat.key}"'
@@ -217,8 +260,8 @@ def build_prompts(episode: Episode) -> tuple[str, str]:
                 if episode.evaluation is not None
                 else "Report your own contribution for review; a report does not itself accept the business outcome. If your bound work names an agent evaluator, submit your draft with helm_work_report first; HELM dispatches that evaluator after your report. Do not wait for the reviewer or ask to assign it before submitting your own contribution."
             ),
-            '- Every tool call is a proposal to the HELM gateway. When a tool returns status "escalated", '
-            "a human must decide first: stop, and do not retry, work around it, or call other tools.",
+            "- Every tool call is a proposal to the HELM gateway. "
+            + (SETTLE if episode.settle else STOP),
             (
                 "- This is an independent evaluation. Read your bound work with helm_work_get; its evaluation "
                 "contains the original work, child states, authenticated attempts and applied report. Judge that evidence against its criteria. "
@@ -228,6 +271,7 @@ def build_prompts(episode: Episode) -> tuple[str, str]:
                 else "- When your work is finished, or you cannot continue, call helm_work_report exactly once "
                 "with status done, blocked or failed and a short summary. The episode is not complete until you do."
             ),
+            *([_clock_rule(clock)] if (clock := episode.context.get("helm_clock")) else []),
             f"- Finish before {episode.deadline.strftime('%Y-%m-%dT%H:%M:%SZ')}.",
         ]
     ).strip()

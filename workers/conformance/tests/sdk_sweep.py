@@ -30,6 +30,11 @@ def run_one(framework: str, scenario: str, api: str) -> dict[str, Any]:
         from helm_langgraph_worker.engine import run
 
         apis = ("openai-chat-completions", "anthropic-messages")
+    elif framework == "helm-worker":
+        from helm_worker.engine import run
+        from helm_worker.models import DIALECTS
+
+        apis = tuple(DIALECTS)
     elif framework == "openclaw":
         from helm_openclaw_worker.engine import run
 
@@ -78,12 +83,15 @@ def run_one(framework: str, scenario: str, api: str) -> dict[str, Any]:
         worker.stop()
 
 
+FRAMEWORKS = ["claude-agent-sdk", "openai-agents", "langgraph", "openclaw", "helm-worker"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--framework",
         action="append",
-        choices=["claude-agent-sdk", "openai-agents", "langgraph", "openclaw"],
+        choices=FRAMEWORKS,
     )
     parser.add_argument("--scenario", action="append", choices=list(SCENARIOS))
     parser.add_argument("--report", type=Path, required=True)
@@ -95,13 +103,14 @@ def main() -> int:
         "HELM_OPENCLAW_ENGINE", str(Path(__file__).parents[2] / "openclaw/engine.mjs")
     )
     jobs = []
-    frameworks = args.framework or ["claude-agent-sdk", "openai-agents", "langgraph", "openclaw"]
+    frameworks = args.framework or FRAMEWORKS
     for framework in frameworks:
         apis = {
             "claude-agent-sdk": ("anthropic-messages",),
             "openai-agents": ("openai-responses",),
             "langgraph": ("openai-chat-completions", "anthropic-messages"),
             "openclaw": ("openai-responses",),
+            "helm-worker": ("anthropic-messages", "openai-responses"),
         }[framework]
         for sid in args.scenario or SCENARIOS:
             for api in apis[:1] if SCENARIOS[sid].api_independent else apis:

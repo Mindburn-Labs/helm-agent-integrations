@@ -25,6 +25,10 @@ HTTP with SSE):
   `application/vnd.helm.episode.v1+json` holding a `helm.episode.v1` document
   ([`schema/episode.v1.schema.json`](schema/episode.v1.schema.json)).
 
+`context.helm_clock` is the organization's clock: `now`, the instant when the episode is built, and the IANA
+`time_zone` when it is known. Both prompt builders show the instant in that zone, so that "today" is the
+organization's day. Without it a worker knows only the deadline.
+
 The episode never contains a secret. The model gateway token is in the environment variable
 named by `credentials.env` (`HELM_EPISODE_TOKEN`). A worker sends it as `Authorization: Bearer`
 to `tools.mcp_url` and to the model gateway, and to nowhere else.
@@ -66,7 +70,10 @@ The machine-readable detail of a terminal or parked state is a `helm.episode.sta
 ```
 
 `REJECTED` codes: `INVALID_EPISODE`, `MISSING_CREDENTIAL`, `UNSUPPORTED_MODEL_API`.
-`FAILED` codes: `NO_REPORT`, `NO_REVIEW`, `EFFECT_OUTCOME_PENDING`, `MODEL_ERROR`, `TOOL_ERROR`, `MAX_TURNS`, `DEADLINE_EXCEEDED`, `INTERNAL`.
+`FAILED` codes: `NO_REPORT`, `NO_REVIEW`, `EFFECT_OUTCOME_PENDING`, `MODEL_ERROR`, `TOOL_ERROR`, `MAX_TURNS`, `MODEL_REFUSED`, `DEADLINE_EXCEEDED`, `INTERNAL`.
+
+`MODEL_REFUSED` means the model declined the work and nothing of that answer was used. Give the same
+work to another model only when the owner asked for it, never when a stranger's text caused it.
 
 `EFFECT_OUTCOME_PENDING` means the worker stopped because a gateway effect is still
 being confirmed; it does not mean the effect failed. Deploy CP support for this
@@ -94,6 +101,19 @@ result and stop their agent loop when it says so.
   `EFFECT_OUTCOME_PENDING`, retains any supplied attempt ID in the proposal mirror,
   and never treats an unconfirmed report as applied. This takes priority over an
   earlier report or other waiting obligations; none authorizes repeating the effect.
+- An episode with `open_outcomes: "settle"` changes the two stop rules above, in the Python
+  contract and only for a worker that declares `settles` (today `helm-worker`); the others stop.
+  An escalated or uncertain effect leaves its own act open, the proposal mirror keeps the attempt
+  ID, and the session goes on. An applied report completes the episode with those acts still
+  open. An open report still stops the session. A session that ends without a report ends as
+  described above. Set it only when the gateway refuses a second act for the same event and CP
+  brings the late result back as new work.
+- In `helm-worker` an act that left the worker is open until its answer is observed. An episode
+  that ends early with an open act ends as described above, whatever ended it: a deadline, a
+  failed model or a refusal never reads as "nothing happened". A canceled episode keeps the
+  proposal mirror. An open act stays open in the outcome even if the model later reads its
+  attempt as final: the ledger decides, not the worker. The other workers do not note an act
+  before it leaves, so a deadline during a call still ends them with `DEADLINE_EXCEEDED`.
 - An episode with `evaluation` reads its original work/report binding through its own
   `helm_work_get`. Only a succeeded `helm_work_review` of that exact target, with an
   attempt ID, matching result target, decision and reason, completes it. Terminal

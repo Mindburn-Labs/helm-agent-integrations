@@ -18,6 +18,7 @@ starts episodes lives in its own repository.
 | [`claude-agent-sdk/`](claude-agent-sdk/README.md) | Claude Agent SDK with Anthropic Messages and HELM MCP tools. |
 | [`openai-agents/`](openai-agents/README.md) | OpenAI Agents SDK with Responses and HELM MCP tools. |
 | [`langgraph/`](langgraph/README.md) | LangGraph with Chat Completions or Anthropic Messages and HELM MCP tools. |
+| [`worker/`](worker/README.md) | The one general HELM worker: Anthropic Messages or OpenAI Responses, HELM MCP tools, no framework. |
 | [`openclaw/`](openclaw/README.md) | Native public OpenClaw Agent core with Responses and HELM MCP tools. |
 
 ## Commands

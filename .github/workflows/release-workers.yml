@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        adapter: [claude-agent-sdk, openai-agents, langgraph, openclaw]
+        adapter: [claude-agent-sdk, openai-agents, langgraph, openclaw, worker]
     uses: Mindburn-Labs/platform-actions/.github/workflows/release-image.yml@v2.4.0
     permissions:
       contents: read

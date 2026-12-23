@@ -38,6 +38,7 @@ export const FAILED_CODES = [
   "MODEL_ERROR",
   "TOOL_ERROR",
   "MAX_TURNS",
+  "MODEL_REFUSED",
   "DEADLINE_EXCEEDED",
   "INTERNAL",
 ] as const;

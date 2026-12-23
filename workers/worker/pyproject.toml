@@ -1,0 +1,17 @@
+[project]
+name = "helm-worker"
+version = "0.1.0"
+description = "One general HELM worker: a small tool loop over Anthropic Messages or OpenAI Responses"
+requires-python = ">=3.10"
+dependencies = ["helm-worker-runtime==0.1.0", "httpx==0.28.1"]
+
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["helm_worker*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
