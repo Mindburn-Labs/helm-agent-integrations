@@ -305,7 +305,7 @@ class Chat:
                     name, raw = function.get("name"), function.get("arguments") or ""
                     # A piece without an index belongs to the last call, one with only an id to its call.
                     call = at.get(index) if index is not None else (pieces[-1] if pieces else None)
-                    if ident and not name:
+                    if ident and not name and (call is None or call["id"] != ident):
                         call = next((c for c in pieces if c["id"] == ident), call)
                     if call is None and not name and not raw:
                         continue  # a closing piece that carries nothing

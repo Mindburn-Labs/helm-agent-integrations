@@ -713,6 +713,15 @@ class ChatTest(unittest.TestCase):
             calls = self.calls(*deltas)
             self.assertEqual([call[1:] for call in calls], [("one", {}), ("two", {"x": 1})])
             self.assertEqual(len({call[0] for call in calls}), 2)
+        # One id for both, and later pieces repeat it.
+        for index in (0, 1):
+            deltas = (
+                part("", "one", index=0, id="a"),
+                part("", "two", index=index, id="a"),
+                part('{"x": 1}', index=index, id="a"),
+            )
+            calls = self.calls(*deltas)
+            self.assertEqual([call[1:] for call in calls], [("one", {}), ("two", {"x": 1})])
         # Both names first, then the arguments by id.
         deltas = (
             part("", "one", index=0, id="a"),
