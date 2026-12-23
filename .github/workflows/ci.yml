@@ -20,7 +20,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-    uses: Mindburn-Labs/platform-actions/.github/workflows/ci.yml@v2.0.1
+    uses: Mindburn-Labs/platform-actions/.github/workflows/ci.yml@v2.4.0
     with:
       # `make check` is hermetic. The workers' conformance kit runs real containers on an
       # isolated Docker network, so it runs right after `make check` inside the same

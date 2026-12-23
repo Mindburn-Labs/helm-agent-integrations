@@ -1,5 +1,7 @@
 # One weekly pull request for every package manager (Mindburn-Labs/helm-tracker#278).
 # Security updates are not grouped with it and still arrive as they are found.
+# The worker images and the OpenClaw plugin are updated by hand: Dependabot does not rebuild
+# their `requirements.lock` (`uv pip compile`), and a new agent SDK needs the conformance kit.
 version: 2
 multi-ecosystem-groups:
   weekly:
@@ -15,7 +17,7 @@ updates:
     patterns: ['*']
     multi-ecosystem-group: weekly
   - package-ecosystem: npm
-    directories: ['**/*']
+    directories: ['/executors/*', '/packages/**/*', '/workers/contract/ts']
     patterns: ['*']
     multi-ecosystem-group: weekly
     ignore:
@@ -23,7 +25,7 @@ updates:
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
   - package-ecosystem: pip
-    directories: ['**/*']
+    directories: ['/packages/python/*']
     patterns: ['*']
     multi-ecosystem-group: weekly
     ignore:
@@ -34,14 +36,12 @@ updates:
       - dependency-name: build
         versions: ['>=1.5']
       - dependency-name: mypy
-        update-types: ['version-update:semver-major']
+        versions: ['>=1.20']
+      - dependency-name: packaging
+        versions: ['>=26.4']
       - dependency-name: pytest
         update-types: ['version-update:semver-major']
       - dependency-name: setuptools
         versions: ['>=83']
       - dependency-name: twine
         update-types: ['version-update:semver-major']
-  - package-ecosystem: docker
-    directories: ['/workers/*']
-    patterns: ['*']
-    multi-ecosystem-group: weekly

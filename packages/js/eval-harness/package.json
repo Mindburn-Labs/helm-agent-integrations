@@ -35,7 +35,7 @@
     "directory": "packages/js/eval-harness"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "typescript": "^6.0.3"
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
   }
 }
