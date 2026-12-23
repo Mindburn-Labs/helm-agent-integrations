@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import os
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +23,7 @@ from helm_worker_contract import (
     TARGET_REFUSAL_CODE,
     Episode,
     EpisodeError,
+    Outcome,
     OutcomeTracker,
     ToolResult,
     bind_target,
@@ -50,6 +53,14 @@ class Cancelled(Exception):
 
 class DeadlineExceeded(Exception):
     pass
+
+
+class EpisodeFailed(Exception):
+    """An engine ends the episode as FAILED. The message is the engine's own text, never SDK data."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
 def now() -> str:
@@ -97,9 +108,12 @@ class Session:
         self.tracker = OutcomeTracker(
             review_target=("work:" + episode.evaluation["work_item_id"])
             if episode.evaluation
-            else None
+            else None,
+            settle=episode.settle,
         )
         self.last_text = ""
+        # The act that left the worker and has no observed answer yet.
+        self.in_flight: tuple[str, Any] | None = None
 
     def guard(self) -> None:
         if self.task.cancel.is_set():
@@ -107,8 +121,27 @@ class Session:
         if self.episode.seconds_left() <= 0:
             raise DeadlineExceeded
 
-    def observe(self, name: str, args: Any, result: ToolResult) -> bool:
+    def sending(self, name: str, args: Any) -> None:
+        """Note an act before it leaves, so that no later end of the episode can lose it."""
         self.guard()
+        self.in_flight = (name, args)
+
+    def early_end(self) -> Outcome | None:
+        """What an episode that ends early still owes: an open act, or an end already reached."""
+        if self.in_flight:
+            (name, args), self.in_flight = self.in_flight, None
+            lost = {"status": "unknown"}
+            observation = self.tracker.observe(name, args, ToolResult(True, lost, json.dumps(lost)))
+            if observation.proposal:
+                self.worker.artifact(self.task, "helm.proposal", observation.proposal)
+        tracker = self.tracker
+        if tracker.stopped or tracker.effect_pending or tracker.attempts:
+            return tracker.outcome(self.last_text)
+        return None
+
+    def observe(self, name: str, args: Any, result: ToolResult) -> bool:
+        if self.in_flight is None:
+            self.guard()
         if name not in self.episode.tools.allowed or self.tracker.stopped:
             raise ValueError("Tool is not allowed in this episode")
         if bind_target(name, args, self.targets)[1] is not None:
@@ -117,7 +150,9 @@ class Session:
                 f"{name} was not sent ({TARGET_REFUSAL_CODE}): it named a target other than "
                 "the one this episode binds."
             )
+        # An answer that arrived is recorded even when the deadline has just passed.
         observation = self.tracker.observe(name, args, result)
+        self.in_flight = None
         if observation.proposal:
             self.worker.artifact(self.task, "helm.proposal", observation.proposal)
         if observation.report:
@@ -141,11 +176,14 @@ class Worker:
         *,
         ingress_token: str,
         env: dict[str, str],
+        settles: bool = False,
     ) -> None:
         if not ingress_token:
             raise ValueError("HELM_A2A_BEARER_TOKEN must be set")
         self.framework, self.apis, self.engine = framework, apis, engine
         self.ingress_token, self.env = ingress_token, env
+        # Whether the engine can go on past an open act (`open_outcomes: "settle"`).
+        self.settles = settles
         self.tasks: dict[str, Task] = {}
         self.lock = threading.Lock()
         self.server: Any = None
@@ -336,6 +374,8 @@ class Worker:
         task.publish("task", task.snapshot())
         try:
             episode = episode_from_message(message)
+            if not self.settles:
+                episode = replace(episode, settle=False)
             require_supported_api(episode, self.apis)
             if episode.credentials_env != "HELM_EPISODE_TOKEN":
                 raise EpisodeError("MISSING_CREDENTIAL", "Only HELM_EPISODE_TOKEN is supported")
@@ -354,40 +394,47 @@ class Worker:
         session = Session(self, task, episode, token)
         try:
             asyncio.run(self.bounded(session))
-            outcome = session.tracker.outcome(session.last_text)
-            state = {
-                "completed": "TASK_STATE_COMPLETED",
-                "input_required": "TASK_STATE_INPUT_REQUIRED",
-                "failed": "TASK_STATE_FAILED",
-            }[outcome.state]
-            self.status(task, state, outcome.text, outcome.status)
+            self.finish(task, session.tracker.outcome(session.last_text))
         except Cancelled:
+            session.early_end()
             self.status(task, "TASK_STATE_CANCELED", "Cancelled.")
         except DeadlineExceeded:
-            self.status(
-                task,
-                "TASK_STATE_FAILED",
-                "Episode deadline exceeded.",
-                status_payload(error=("DEADLINE_EXCEEDED", "Episode deadline exceeded.")),
-            )
+            self.fail(session, "DEADLINE_EXCEEDED", "Episode deadline exceeded.")
+        except EpisodeFailed as exc:
+            self.fail(session, exc.code, exc.message)
         except Exception:  # noqa: BLE001 - always terminate the A2A stream without leaking SDK data
             # Vendor exceptions may carry headers, request bodies or credentials. Keep them out
             # of A2A and container logs; CP/gateway own the detailed attempt evidence.
+            self.fail(session, "MODEL_ERROR", "Framework or model call failed.")
+
+    def finish(self, task: Task, outcome: Outcome) -> None:
+        state = {
+            "completed": "TASK_STATE_COMPLETED",
+            "input_required": "TASK_STATE_INPUT_REQUIRED",
+            "failed": "TASK_STATE_FAILED",
+        }[outcome.state]
+        self.status(task, state, outcome.text, outcome.status)
+
+    def fail(self, session: Session, code: str, message: str) -> None:
+        """End as FAILED with `code`, unless an act is open: the control plane retries most codes."""
+        if outcome := session.early_end():
+            self.finish(session.task, outcome)
+        else:
             self.status(
-                task,
-                "TASK_STATE_FAILED",
-                "Framework or model call failed.",
-                status_payload(error=("MODEL_ERROR", "Framework or model call failed.")),
+                session.task, "TASK_STATE_FAILED", message, status_payload(error=(code, message))
             )
 
 
-def serve_worker(framework: str, apis: tuple[str, ...], engine: Engine) -> None:
+def serve_worker(
+    framework: str, apis: tuple[str, ...], engine: Engine, *, settles: bool = False
+) -> None:
     worker = Worker(
         framework,
         apis,
         engine,
         ingress_token=os.environ.get("HELM_A2A_BEARER_TOKEN", ""),
         env=dict(os.environ),
+        settles=settles,
     )
     worker.start("0.0.0.0", int(os.environ.get("PORT", "8080")))
     try:

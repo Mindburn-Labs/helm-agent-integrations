@@ -33,7 +33,11 @@
             "decision": "approved"
           }
         ],
-        "children": []
+        "children": [],
+        "helm_clock": {
+          "now": "2026-09-30T11:30:00Z",
+          "time_zone": "Pacific/Auckland"
+        }
       },
       "acceptance": {
         "criteria": "A draft pull request exists and CI is green.",
@@ -1021,6 +1025,139 @@
     },
     "not_an_object": [
       "helm.episode.v1"
-    ]
+    ],
+    "clock_without_offset": {
+      "schema": "helm.episode.v1",
+      "episode_id": "e-min",
+      "work_item_id": "w-min",
+      "seat": {
+        "id": "s",
+        "key": "k",
+        "principal_id": "agt:s",
+        "instructions": ""
+      },
+      "goal": "Say hello.",
+      "tools": {
+        "mcp_url": "http://mcp.example.test:8080/mcp",
+        "allowed": [
+          "helm_work_report"
+        ]
+      },
+      "model": {
+        "base_url": "http://model.example.test:8081",
+        "api": "openai-chat-completions",
+        "model": "gpt-6-sol",
+        "max_output_tokens": 1024
+      },
+      "deadline": "2026-10-01T12:00:00.5+03:00",
+      "credentials": {
+        "env": "HELM_EPISODE_TOKEN"
+      },
+      "context": {
+        "helm_clock": {
+          "now": "2026-10-01T00:30:00"
+        }
+      }
+    },
+    "clock_never_set": {
+      "schema": "helm.episode.v1",
+      "episode_id": "e-min",
+      "work_item_id": "w-min",
+      "seat": {
+        "id": "s",
+        "key": "k",
+        "principal_id": "agt:s",
+        "instructions": ""
+      },
+      "goal": "Say hello.",
+      "tools": {
+        "mcp_url": "http://mcp.example.test:8080/mcp",
+        "allowed": [
+          "helm_work_report"
+        ]
+      },
+      "model": {
+        "base_url": "http://model.example.test:8081",
+        "api": "openai-chat-completions",
+        "model": "gpt-6-sol",
+        "max_output_tokens": 1024
+      },
+      "deadline": "2026-10-01T12:00:00.5+03:00",
+      "credentials": {
+        "env": "HELM_EPISODE_TOKEN"
+      },
+      "context": {
+        "helm_clock": {
+          "now": "0001-01-01T00:00:00Z"
+        }
+      }
+    },
+    "clock_with_a_line_break": {
+      "schema": "helm.episode.v1",
+      "episode_id": "e-min",
+      "work_item_id": "w-min",
+      "seat": {
+        "id": "s",
+        "key": "k",
+        "principal_id": "agt:s",
+        "instructions": ""
+      },
+      "goal": "Say hello.",
+      "tools": {
+        "mcp_url": "http://mcp.example.test:8080/mcp",
+        "allowed": [
+          "helm_work_report"
+        ]
+      },
+      "model": {
+        "base_url": "http://model.example.test:8081",
+        "api": "openai-chat-completions",
+        "model": "gpt-6-sol",
+        "max_output_tokens": 1024
+      },
+      "deadline": "2026-10-01T12:00:00.5+03:00",
+      "credentials": {
+        "env": "HELM_EPISODE_TOKEN"
+      },
+      "context": {
+        "helm_clock": {
+          "now": "2026-10-01T00:30:00Z\n"
+        }
+      }
+    },
+    "zone_too_long": {
+      "schema": "helm.episode.v1",
+      "episode_id": "e-min",
+      "work_item_id": "w-min",
+      "seat": {
+        "id": "s",
+        "key": "k",
+        "principal_id": "agt:s",
+        "instructions": ""
+      },
+      "goal": "Say hello.",
+      "tools": {
+        "mcp_url": "http://mcp.example.test:8080/mcp",
+        "allowed": [
+          "helm_work_report"
+        ]
+      },
+      "model": {
+        "base_url": "http://model.example.test:8081",
+        "api": "openai-chat-completions",
+        "model": "gpt-6-sol",
+        "max_output_tokens": 1024
+      },
+      "deadline": "2026-10-01T12:00:00.5+03:00",
+      "credentials": {
+        "env": "HELM_EPISODE_TOKEN"
+      },
+      "context": {
+        "helm_clock": {
+          "now": "2026-10-01T00:30:00Z",
+          "time_zone": "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+        }
+      }
+    }
   }
 }

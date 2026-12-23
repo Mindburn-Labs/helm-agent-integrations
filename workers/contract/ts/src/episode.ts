@@ -76,8 +76,9 @@ export function parseEpisode(value: unknown): Episode {
   let deadline: Date;
   try {
     deadline = parseRfc3339(raw.deadline);
+    if (raw.context?.helm_clock) parseRfc3339(raw.context.helm_clock.now);
   } catch (error) {
-    throw new EpisodeError("INVALID_EPISODE", "episode deadline is not an RFC 3339 instant", [
+    throw new EpisodeError("INVALID_EPISODE", "an episode time is not an RFC 3339 instant", [
       (error as Error).message,
     ]);
   }
@@ -171,6 +172,39 @@ function utcSeconds(date: Date): string {
   return date.toISOString().replace(/\.\d+Z$/, "Z");
 }
 
+/** An instant as a clock in `zone` shows it. Throws RangeError when the zone is no real one. */
+function inZone(instant: Date, zone: string): { day: string; time: string } {
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone, hourCycle: "h23", weekday: "long", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "longOffset",
+  });
+  const p = Object.fromEntries(format.formatToParts(instant).map(({ type, value }) => [type, value]));
+  const offset = p.timeZoneName.slice(3) || "+00:00";
+  return { day: p.weekday, time: `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${offset}` };
+}
+
+function clockRule(clock: { now: string; time_zone?: string }): string {
+  const instant = parseRfc3339(clock.now);
+  let zone = clock.time_zone;
+  let shown = inZone(instant, "UTC");
+  try {
+    // A name from outside is shown only when it is a real one, so no sentence comes in with it.
+    if (zone) shown = inZone(instant, zone);
+  } catch {
+    zone = undefined;
+  }
+  return (
+    `- This session starts on ${shown.day}, ${shown.time}` +
+    (zone ? `, in the time zone ${zone}. ` : ". ") +
+    "Take the day and the time from this line and from the times that HELM gives you, never from " +
+    "your own belief. " +
+    (zone
+      ? 'A word such as "today" means the day in that time zone, unless the person names another place.'
+      : "The time zone of the organization is not known here. Look for it in what you know about " +
+        "the organization before you name a day or an hour.")
+  );
+}
+
 /** The system prompt and first user message every adapter gives its model. */
 export function buildPrompts(episode: Episode): { system: string; user: string } {
   let who = `seat "${episode.seat.key}"`;
@@ -209,6 +243,7 @@ export function buildPrompts(episode: Episode): { system: string; user: string }
         "a specific reason. Stop after the applied review. Do not report your own work or execute the producer's task."
       : "- When your work is finished, or you cannot continue, call helm_work_report exactly once " +
         "with status done, blocked or failed and a short summary. The episode is not complete until you do.",
+    ...(episode.context.helm_clock ? [clockRule(episode.context.helm_clock as { now: string; time_zone?: string })] : []),
     `- Finish before ${utcSeconds(episode.deadline)}.`,
   ]
     .join("\n")

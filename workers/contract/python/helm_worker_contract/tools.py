@@ -9,6 +9,9 @@ The rules here are the worker half of the contract and are identical in every ad
 * a successful `helm_work_delegate` / `helm_work_request_input` parks it on children / input;
 * ending without an applied report is FAILED (NO_REPORT).
 
+In an episode with `open_outcomes: "settle"` an escalated or uncertain effect leaves only its own
+act open: the loop goes on, and an applied report still completes the episode.
+
 Adapters pass every tool call through `bind_target` before the MCP call, feed every result
 (or the local refusal) to `OutcomeTracker.observe` and stop their agent loop when the returned
 observation says so.
@@ -181,12 +184,15 @@ class OutcomeTracker:
     effect_pending: bool = False
     review_target: str | None = None
     review: dict[str, str] | None = None
+    # The episode's open_outcomes is "settle": an open act does not stop the loop.
+    settle: bool = False
+    # An open act that stops the loop: any without `settle`, always the report itself.
+    halted: bool = False
 
     @property
     def stopped(self) -> bool:
         return (
-            self.effect_pending
-            or bool(self.attempts)
+            self.halted
             or self.delegated
             or self.input is not None
             or self.report is not None
@@ -204,13 +210,15 @@ class OutcomeTracker:
         status = _lower_status(payload)
         attempt_id = payload.get("attempt_id") if payload else None
 
+        halts = not self.settle or tool == REPORT_TOOL
         if status in ("reconciling", "unknown"):
             self.effect_pending = True
+            self.halted = self.halted or halts
             # A missing ID is not evidence that nothing happened. Stop anyway;
             # CP retains the episode and can inspect its gateway attempts.
             ref = attempt_id if isinstance(attempt_id, str) and attempt_id else None
             return Observation(
-                "error", True, "effect_pending", self._proposal(tool, args, "error", ref)
+                "error", halts, "effect_pending", self._proposal(tool, args, "error", ref)
             )
 
         kind: Kind
@@ -225,8 +233,9 @@ class OutcomeTracker:
             assert isinstance(attempt_id, str)
             if attempt_id not in self.attempts:
                 self.attempts.append(attempt_id)
+            self.halted = self.halted or halts
             return Observation(
-                kind, True, "escalated", self._proposal(tool, args, kind, attempt_id)
+                kind, halts, "escalated", self._proposal(tool, args, kind, attempt_id)
             )
 
         if tool == "helm_work_review" and self.review_target is not None:
@@ -314,8 +323,12 @@ class OutcomeTracker:
 
         Uncertain effects require reconciliation before any continuation. Otherwise approvals
         take priority over reports; then children / input park it, or the report is missing.
+        A loop that went on past its open acts ends as its report, children or input say.
         """
-        if self.effect_pending:
+        went_on = self.settle and not self.halted
+        reported = went_on and self.report is not None
+        parked = went_on and (self.delegated or self.input is not None)
+        if self.effect_pending and not reported and not parked:
             message = (
                 "A gateway effect is still being confirmed. The episode stopped; "
                 "resolve the original attempt before retrying work."
@@ -323,7 +336,7 @@ class OutcomeTracker:
             return Outcome(
                 "failed", message, status_payload(error=("EFFECT_OUTCOME_PENDING", message))
             )
-        if self.attempts:
+        if self.attempts and not reported:
             waiting: dict[str, Any] = {"attempts": list(self.attempts)}
             if self.delegated:
                 waiting["children"] = list(self.children)

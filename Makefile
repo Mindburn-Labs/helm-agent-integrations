@@ -1,5 +1,5 @@
 .PHONY: check setup lint test test-js test-executors test-python typecheck-python lint-python examples examples-js examples-python samples verify-samples package-js package-python package package-assembly markdown build clean workers-check workers-setup workers-contract-check workers-contract-sync workers-lint workers-test workers-conformance workers-conformance-reference workers-images workers-adapters-check workers-conformance-claude-agent-sdk workers-conformance-openai-agents workers-conformance-langgraph
-.PHONY: workers-conformance-openclaw
+.PHONY: workers-conformance-openclaw workers-conformance-helm-worker
 
 # The CI gate (.github/workflows/ci.yml runs `make check`).
 check: lint test package-assembly markdown workers-check g0-publication-check g0-agent-rows-check
@@ -134,16 +134,19 @@ workers-images:
 	docker build -f workers/openai-agents/Dockerfile -t helm-worker-openai-agents:local workers
 	docker build -f workers/langgraph/Dockerfile -t helm-worker-langgraph:local workers
 	docker build -f workers/openclaw/Dockerfile -t helm-worker-openclaw:local workers
+	docker build -f workers/worker/Dockerfile -t helm-worker:local workers
 
 # Contract tests build the local file-linked TS package before adapter imports.
 # This dependency also orders the build correctly under make -j.
 workers-adapters-check: workers-test
-	python3 -m ruff check workers/runtime workers/claude-agent-sdk/helm_claude_worker workers/openai-agents workers/langgraph workers/openclaw workers/conformance/tests/sdk_sweep.py
-	python3 -m ruff format --check workers/runtime workers/claude-agent-sdk/helm_claude_worker workers/openai-agents workers/langgraph workers/openclaw workers/conformance/tests/sdk_sweep.py
+	python3 -m ruff check workers/runtime workers/claude-agent-sdk/helm_claude_worker workers/openai-agents workers/langgraph workers/openclaw workers/worker workers/conformance/tests/sdk_sweep.py
+	python3 -m ruff format --check workers/runtime workers/claude-agent-sdk/helm_claude_worker workers/openai-agents workers/langgraph workers/openclaw workers/worker workers/conformance/tests/sdk_sweep.py
 	cd workers/claude-agent-sdk && npm ci --ignore-scripts && npm run check
 	cd workers/openclaw && npm ci --ignore-scripts --engine-strict && npm run check
 	PYTHONPATH=workers/openclaw python3 -m unittest discover -s workers/openclaw/tests
 	PYTHONPATH=workers/contract/python:workers/runtime python3 -m unittest discover -s workers/runtime/tests
+	python3 -m pip install --disable-pip-version-check --quiet httpx==0.28.1
+	PYTHONPATH=workers/contract/python:workers/runtime:workers/worker python3 -m unittest discover -s workers/worker/tests
 
 workers-conformance-claude-agent-sdk:
 	cd workers/conformance && PYTHONPATH=. python3 -m helm_worker_conformance --image helm-worker-claude-agent-sdk:local --logs ../../.workers-logs/claude-agent-sdk --report ../../.workers-logs/claude-agent-sdk/report.json
@@ -157,6 +160,9 @@ workers-conformance-langgraph:
 workers-conformance-openclaw:
 	cd workers/conformance && PYTHONPATH=. python3 -m helm_worker_conformance --image helm-worker-openclaw:local --logs ../../.workers-logs/openclaw --report ../../.workers-logs/openclaw/report.json
 
+workers-conformance-helm-worker:
+	cd workers/conformance && PYTHONPATH=. python3 -m helm_worker_conformance --image helm-worker:local --logs ../../.workers-logs/helm-worker --report ../../.workers-logs/helm-worker/report.json
+
 workers-check: workers-adapters-check
 
-workers-conformance: workers-images workers-conformance-reference workers-conformance-claude-agent-sdk workers-conformance-openai-agents workers-conformance-langgraph workers-conformance-openclaw
+workers-conformance: workers-images workers-conformance-reference workers-conformance-claude-agent-sdk workers-conformance-openai-agents workers-conformance-langgraph workers-conformance-openclaw workers-conformance-helm-worker
