@@ -132,6 +132,9 @@ class Messages:
             turn.stop = "refusal" if stop == "refusal" else "length"
         for index in sorted(blocks):
             block = blocks[index]
+            cut = turn.stop == "length" and not block.get("signature")
+            if block["type"] == "thinking" and cut:
+                continue  # the answer ended inside it, and the API takes back only a whole block
             if block["type"] == "text":
                 if not block.get("text"):
                     continue  # the API refuses an empty text block in the next request
