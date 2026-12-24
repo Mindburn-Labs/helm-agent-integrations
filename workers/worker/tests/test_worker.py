@@ -5,6 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import runpy
+import subprocess
+import sys
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -19,7 +23,7 @@ from helm_worker_runtime.server import Task
 
 from helm_worker import engine
 from helm_worker import tools as tools_module
-from helm_worker.models import CUT_OFF, DIALECTS, NOT_JSON, Answer, StreamError
+from helm_worker.models import CUT_OFF, DIALECTS, NOT_JSON, Answer, StreamError, effort_setting
 from helm_worker.tools import HelmTools
 
 REPORT = {"status": "done", "summary": "Done."}
@@ -125,7 +129,12 @@ def text_only(*texts: str) -> httpx.Response:
 
 class WorkerTest(unittest.IsolatedAsyncioTestCase):
     async def work(
-        self, replies: list[Any], tools: Tools, seconds: int = 900, **more: Any
+        self,
+        replies: list[Any],
+        tools: Tools,
+        seconds: int = 900,
+        effort: str | None = None,
+        **more: Any,
     ) -> Session:
         episode = parse_episode(document(seconds, **more))
         events: list[Any] = []
@@ -157,7 +166,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(answer)
         with patch.object(engine.asyncio, "sleep", sleep):
             async with httpx.AsyncClient(transport=transport) as http:
-                await engine._work(session, http, HelmTools(http, "http://helm/mcp"))
+                await engine._work(session, http, HelmTools(http, "http://helm/mcp"), effort)
         self.assertEqual(queue, [])
         return session
 
@@ -488,19 +497,96 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         session = await self.work([raw], Tools())
         self.assertEqual(session.last_text, said["text"])
 
-    async def test_a_ping_is_not_a_first_word(self) -> None:
+    async def test_a_model_that_thinks_is_waited_for(self) -> None:
+        async def thinks(sign: bytes) -> Any:
+            for _ in range(10):
+                yield sign
+                await SLEEP(0.02)
+            yield DONE
+
+        for sign in (sse({"type": "ping"}), b": keep-alive\n\n"):
+            with patch.object(engine, "QUIET_SECONDS", 0.1):
+                session = await self.work([httpx.Response(200, content=thinks(sign))], Tools())
+            self.assertEqual(session.tracker.report, REPORT)
+
+    async def test_a_model_that_only_thinks_is_not_asked_again(self) -> None:
         async def pings() -> Any:
             while True:
-                await asyncio.sleep(0.01)
                 yield sse({"type": "ping"})
+                await SLEEP(0.01)
 
-        quiet = [httpx.Response(200, content=pings()) for _ in range(2)]
         with (
-            patch.object(engine, "FIRST_WORD_SECONDS", 0.05),
+            patch.object(engine, "ANSWER_SECONDS", 0.1),
             self.assertRaises(EpisodeFailed) as failed,
         ):
-            await self.work(quiet, Tools())
+            await asyncio.wait_for(
+                self.work([httpx.Response(200, content=pings()), DONE], Tools()), 5
+            )
         self.assertEqual(failed.exception.code, "MODEL_ERROR")
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_a_second_request_gets_no_new_ten_minutes(self) -> None:
+        async def pings(count: int) -> Any:
+            for _ in range(count):
+                yield sse({"type": "ping"})
+                await SLEEP(0.02)
+            raise httpx.ReadError("cut")
+
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        with (
+            patch.object(engine, "ANSWER_SECONDS", 2.0),
+            self.assertRaises(EpisodeFailed) as failed,
+        ):
+            cut, endless = pings(30), pings(1000)
+            await self.work([httpx.Response(200, content=c) for c in (cut, endless)], Tools())
+        self.assertEqual((failed.exception.code, len(self.requests)), ("MODEL_ERROR", 2))
+        self.assertIn("ten minutes are over", str(failed.exception))
+        self.assertLess(clock() - began, 2.5)
+
+    async def test_a_silent_provider_is_left_and_asked_once_more(self) -> None:
+        async def silent(*first: bytes) -> Any:
+            for sign in first:
+                yield sign
+            await SLEEP(60)
+
+        for first in ((), (sse({"type": "ping"}),)):
+            with patch.object(engine, "QUIET_SECONDS", 0.05):
+                lost = httpx.Response(200, content=silent(*first))
+                session = await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
+            self.assertEqual(session.tracker.report, REPORT)
+            self.assertEqual(len(self.requests), 2)
+
+    async def test_effort_goes_into_the_field_of_each_api(self) -> None:
+        said = {
+            "type": "function_call",
+            "call_id": "c",
+            "name": "helm_work_report",
+            "arguments": json.dumps(REPORT),
+        }
+        chat_done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c"), stop="stop")
+        for api, reply, field in (
+            ("anthropic-messages", DONE, {"output_config": {"effort": "high"}}),
+            (
+                "openai-responses",
+                sse({"type": "response.completed", "response": {"output": [said]}}),
+                {"reasoning": {"effort": "high"}},
+            ),
+            ("openai-chat-completions", sse(*chat_done), {"reasoning_effort": "high"}),
+        ):
+            model = {**document()["model"], "api": api}
+            await self.work([reply], Tools(), model=model)
+            plain = self.requests[0]
+            await self.work([reply], Tools(), effort="high", model=model)
+            self.assertNotIn(next(iter(field)), plain)
+            self.assertEqual(self.requests[0], {**plain, **field})
+
+    async def test_a_refused_call_names_the_effort_that_was_set(self) -> None:
+        for effort, named in (("hgih", True), (None, False)):
+            with self.assertRaises(EpisodeFailed) as failed:
+                await self.work([httpx.Response(400)], Tools(), effort=effort)
+            said = str(failed.exception)
+            self.assertEqual("HELM_WORKER_EFFORT is hgih" in said, named, said)
 
     async def test_an_endless_answer_is_cut(self) -> None:
         with patch.object(engine, "MAX_ANSWER_BYTES", 100), self.assertRaises(EpisodeFailed):
@@ -525,6 +611,32 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(engine.JUDGE, json.dumps(first["system"]))
         self.assertNotIn("helm_work_report", json.dumps(second["messages"][-1]))
         self.assertIn("helm_work_review", json.dumps(second["messages"][-1]))
+
+
+class SettingTest(unittest.TestCase):
+    def test_a_wrong_effort_stops_the_worker_at_its_start(self) -> None:
+        env = {**os.environ, "HELM_WORKER_EFFORT": "Very high"}
+        command = [sys.executable, "-m", "helm_worker"]
+        ended = subprocess.run(
+            command, check=False, env=env, capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(ended.returncode, 1)
+        self.assertTrue(ended.stderr.startswith("HELM_WORKER_EFFORT must be"), ended.stderr)
+
+    def test_an_effort_is_one_short_lower_case_word(self) -> None:
+        for wrong in ("", "High", "very high", "high\n", "x" * 17):
+            with self.assertRaises(SystemExit, msg=wrong):
+                effort_setting({"HELM_WORKER_EFFORT": wrong})
+        self.assertEqual(effort_setting({"HELM_WORKER_EFFORT": "xhigh"}), "xhigh")
+        self.assertIsNone(effort_setting({}))
+
+    def test_the_setting_reaches_the_engine(self) -> None:
+        with (
+            patch.dict(os.environ, {"HELM_WORKER_EFFORT": "low"}),
+            patch("helm_worker_runtime.serve_worker") as serve,
+        ):
+            runpy.run_module("helm_worker", run_name="__main__")
+        self.assertEqual(serve.call_args.args[2].keywords, {"effort": "low"})
 
 
 class EndTest(unittest.TestCase):

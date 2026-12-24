@@ -36,8 +36,9 @@ LAST_TURNS, LAST_SECONDS = 5, 120
 TURN_TEXT, SHORTEST_TEXT = 60_000, 2_000
 MAX_CALLS = 50  # in one answer
 MAX_REQUEST_BYTES = 200_000  # a session whose request is larger closes
-# One answer: until its first word, between two words, and as a whole.
-FIRST_WORD_SECONDS, QUIET_SECONDS, ANSWER_SECONDS = 20.0, 120.0, 900.0
+# One answer: until its first sign of life, between two signs, and as a whole, a second request for it
+# included. A model can think for minutes and send only pings.
+FIRST_SIGN_SECONDS, QUIET_SECONDS, ANSWER_SECONDS = 60.0, 120.0, 600.0
 MAX_ANSWER_BYTES = 32 * 1024 * 1024
 # A provider that is down or busy is waited for. An outage of a minute is an ordinary one.
 PAUSES, MAX_WAIT_SECONDS = (2.0, 4.0, 8.0, 16.0, 30.0), 30.0
@@ -68,19 +69,22 @@ class _Retry(Exception):
         self.down, self.wait = down, wait
 
 
-async def _events(response: httpx.Response, deadline: float) -> AsyncIterator[dict[str, Any]]:
-    """The JSON events of a stream. The first word must come by `deadline`, no later gap may be
-    long, and the whole answer has a limit in time and in bytes."""
+async def _events(response: httpx.Response, end: float) -> AsyncIterator[dict[str, Any]]:
+    """The JSON events of a stream. No gap may be long, and the whole answer has a limit in time, at
+    `end`, and in bytes."""
     chunks, clock = response.aiter_bytes(), asyncio.get_running_loop().time
-    end = clock() + ANSWER_SECONDS
-    size, seen, buffer, data, spoken = 0, 0, bytearray(), b"", False
+    deadline = min(clock() + QUIET_SECONDS, end)
+    size, seen, buffer, data = 0, 0, bytearray(), b""
     while True:
         try:
             chunk = await asyncio.wait_for(anext(chunks), max(deadline - clock(), 0))
         except StopAsyncIteration:
             return
         except asyncio.TimeoutError as exc:
-            raise _Retry("the provider went quiet") from exc
+            why = "its ten minutes are over" if deadline >= end else "the provider went quiet"
+            raise _Retry(why) from exc
+        # Whatever the provider sends shows that it still works, a comment and a ping too.
+        deadline = min(clock() + QUIET_SECONDS, end)
         size += len(chunk)
         if size > MAX_ANSWER_BYTES:
             raise _Retry("the answer is too large")
@@ -93,12 +97,7 @@ async def _events(response: httpx.Response, deadline: float) -> AsyncIterator[di
                 data += line[5:].strip()
             elif not line and data:
                 if data != b"[DONE]":
-                    event = json.loads(data)
-                    yield event
-                    # A sign of life is not a first word. Later it shows that the model still thinks.
-                    spoken = spoken or event.get("type") != "ping"
-                    if spoken:
-                        deadline = min(clock() + QUIET_SECONDS, end)
+                    yield json.loads(data)
                 data = b""
         seen = len(buffer)
 
@@ -111,12 +110,16 @@ def _pause(response: httpx.Response) -> float | None:
         return None
 
 
-async def _once(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes) -> Turn:
-    first_word = asyncio.get_running_loop().time() + FIRST_WORD_SECONDS
+async def _once(
+    http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes, end: float, effort: str | None
+) -> Turn:
+    left = end - asyncio.get_running_loop().time()
     try:
         headers = {"Content-Type": "application/json"}
         request = http.build_request("POST", url, content=body, headers=headers)
-        response = await asyncio.wait_for(http.send(request, stream=True), FIRST_WORD_SECONDS)
+        response = await asyncio.wait_for(
+            http.send(request, stream=True), min(FIRST_SIGN_SECONDS, left)
+        )
     except (httpx.TransportError, asyncio.TimeoutError) as exc:
         down = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
         raise _Retry("the model gateway did not answer", down=down) from exc
@@ -131,20 +134,26 @@ async def _once(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes
                 raise EpisodeFailed(
                     "BUDGET_EXCEEDED", "A limit for this work does not cover the next model call."
                 )
+            if response.status_code == 400 and effort:
+                reason += f". HELM_WORKER_EFFORT is {effort}, and not every model takes each word"
             raise EpisodeFailed("MODEL_ERROR", f"The model gateway refused the call: {reason}.")
-        return dialect.read([event async for event in _events(response, first_word)])
+        return dialect.read([event async for event in _events(response, end)])
     except (StreamError, httpx.RequestError, ValueError, LookupError, TypeError) as exc:
         raise _Retry(f"the stream failed: {type(exc).__name__}") from exc
     finally:
         await response.aclose()
 
 
-async def _ask(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes) -> Turn:
+async def _ask(
+    http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes, effort: str | None = None
+) -> Turn:
     """One answer: a lost one is asked for once more, and a provider that is down is waited for."""
     failures = waits = 0
+    clock = asyncio.get_running_loop().time
+    end = clock() + ANSWER_SECONDS
     while True:
         try:
-            return await _once(http, dialect, url, body)
+            return await _once(http, dialect, url, body, end, effort)
         except _Retry as exc:
             if exc.down:
                 waits += 1
@@ -153,8 +162,11 @@ async def _ask(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes)
             if failures > 1 or waits > len(PAUSES) or (exc.wait or 0) > MAX_WAIT_SECONDS:
                 message = f"The model did not answer: {exc}."
                 raise EpisodeFailed("MODEL_ERROR", message) from exc
-            pause = PAUSES[waits - 1] if exc.down else 1.0
-            await asyncio.sleep(max(pause, exc.wait or 0))
+            pause = max(PAUSES[waits - 1] if exc.down else 1.0, exc.wait or 0)
+            if clock() + pause >= end:
+                message = f"The model did not finish its answer in time: {exc}."
+                raise EpisodeFailed("MODEL_ERROR", message) from exc
+            await asyncio.sleep(pause)
 
 
 def _fit(result: ToolResult, room: int) -> str:
@@ -190,9 +202,12 @@ async def _act(session: Session, helm: HelmTools, call: Call, room: int) -> Answ
     return Answer(call, _fit(result, room), result.is_error)
 
 
-async def _work(session: Session, http: httpx.AsyncClient, helm: HelmTools) -> None:
+async def _work(
+    session: Session, http: httpx.AsyncClient, helm: HelmTools, effort: str | None = None
+) -> None:
     episode = session.episode
     dialect = DIALECTS[episode.model.api]
+    extra = dialect.effort(effort) if effort else {}
     tools = [
         {
             "name": tool["name"],
@@ -214,12 +229,12 @@ async def _work(session: Session, http: httpx.AsyncClient, helm: HelmTools) -> N
     while turn_number < last_turn:
         turn_number += 1
         session.progress(f"Turn {turn_number}.")
-        request = dialect.body(episode.model, system, history, tools)
+        request = {**dialect.body(episode.model, system, history, tools), **extra}
         # Half of an emoji is a string in JSON, but no request can carry it.
         body = json.dumps(request, ensure_ascii=False).encode("utf-8", "replace")
         if len(body) > MAX_REQUEST_BYTES:
             last_turn = min(last_turn, turn_number + LAST_TURNS)
-        turn = await _ask(http, dialect, episode.model.base_url + dialect.path, body)
+        turn = await _ask(http, dialect, episode.model.base_url + dialect.path, body, effort)
         # Some servers call an answer whole although it used up its tokens.
         if turn.stop == "done" and turn.used >= episode.model.max_output_tokens:
             turn.stop = "length"
@@ -258,7 +273,7 @@ async def _work(session: Session, http: httpx.AsyncClient, helm: HelmTools) -> N
     raise EpisodeFailed("MAX_TURNS", f"The session reached its limit after {turn_number} turns.")
 
 
-async def run(session: Session) -> None:
+async def run(session: Session, effort: str | None = None) -> None:
     headers = {"Authorization": f"Bearer {session.token}"}
     timeout = httpx.Timeout(connect=10, read=None, write=30, pool=10)
     # The default context trusts SSL_CERT_FILE, where the control plane puts the gateway's CA.
@@ -266,4 +281,4 @@ async def run(session: Session) -> None:
     async with httpx.AsyncClient(
         headers=headers, timeout=timeout, trust_env=False, verify=trust
     ) as http:
-        await _work(session, http, HelmTools(http, session.episode.tools.mcp_url))
+        await _work(session, http, HelmTools(http, session.episode.tools.mcp_url), effort)

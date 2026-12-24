@@ -37,14 +37,24 @@ words. Do not send that text to the seat of an evaluator: the worker does not fi
 - A session has at most 60 turns. The control plane sets its deadline, and the gateway enforces its money.
   With five turns or two minutes left, the model is told once to write down what the next session needs.
 - A provider that is down or busy is asked five more times in about a minute. One that asks for a longer
-  pause gets it, for at most 30 seconds at a time. An answer that is lost on its way, or that says no first word in 20
-  seconds, is asked for once more only, because the gateway holds its price. A whole answer has 15 minutes. After that the episode ends with `MODEL_ERROR`
+  pause gets it, for at most 30 seconds at a time. An answer that is lost on its way, that does
+  not begin within 60 seconds, or that goes quiet for 2 minutes, is asked for once more only, because the
+  gateway holds its price. Every ping and comment is a sign of life, so a model can think for minutes before
+  its first word. A whole answer has 10 minutes, a second request for it included. After that the episode ends with `MODEL_ERROR`
   and the control plane chooses the next route.
 - A call that a limit does not cover ends the episode at once with `BUDGET_EXCEEDED`. The worker does not try it again.
 
 It does not decide what is allowed. The gateway does. It has no memory either: a worker that dies leaves nothing,
 and only the gateway's ledger says what left. With `open_outcomes: "settle"` a completed episode names an open act
 only in its proposal mirror, so whoever sets it must read the ledger for open acts.
+
+## Settings
+
+`HELM_WORKER_EFFORT` in the worker's environment says how hard the model thinks: one lower-case word that the model
+knows, such as `low` or `high`. The worker sends it as `output_config.effort` (Anthropic Messages), `reasoning.effort`
+(OpenAI Responses) or `reasoning_effort` (Chat Completions). Without it the request has no such field, and the
+provider's default applies. A value of another form, an empty one too, stops the worker at its start. A word that the
+model does not know makes the provider refuse each call.
 
 ## Checks
 
