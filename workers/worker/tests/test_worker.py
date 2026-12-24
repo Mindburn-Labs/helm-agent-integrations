@@ -475,6 +475,25 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["messages"][1]["content"][0], thought)
         self.assertEqual(first["system"], second["system"])
 
+    async def test_thinking_that_was_cut_does_not_go_back(self) -> None:
+        whole = {"type": "thinking", "thinking": "", "signature": "sig"}
+        cut = {"type": "thinking", "thinking": "Hm", "signature": ""}
+        for blocks, kept in (([cut], []), ([whole, cut], [whole])):
+            await self.work([message(*blocks, stop="max_tokens"), DONE], Tools())
+            sent = self.requests[1]["messages"]
+            said = [m["content"] for m in sent if m["role"] == "assistant"]
+            self.assertEqual(said, [kept] if kept else [])
+            self.assertIn(engine.CONTINUE, json.dumps(sent[-1]))
+
+    async def test_whole_thinking_without_a_signature_goes_back(self) -> None:
+        # Not every provider that speaks this API signs its thinking.
+        thought = {"type": "thinking", "thinking": "Read it first."}
+        read = {"type": "tool_use", "id": "a", "name": "helm_work_get", "input": {"id": "x"}}
+        await self.work([message(thought, read, stop="tool_use"), DONE], Tools())
+        said = [m["content"] for m in self.requests[1]["messages"] if m["role"] == "assistant"]
+        self.assertEqual(said[0][0]["thinking"], "Read it first.")
+        self.assertEqual([block["type"] for block in said[0]], ["thinking", "tool_use"])
+
     async def test_only_a_whole_answer_is_acted_on(self) -> None:
         for stop in ("model_context_window_exceeded", "pause_turn", "a reason of tomorrow"):
             tools = Tools()
