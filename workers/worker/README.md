@@ -40,6 +40,7 @@ words. Do not send that text to the seat of an evaluator: the worker does not fi
   pause gets it, for at most 30 seconds at a time. An answer that is lost on its way, or that says no first word in 20
   seconds, is asked for once more only, because the gateway holds its price. A whole answer has 15 minutes. After that the episode ends with `MODEL_ERROR`
   and the control plane chooses the next route.
+- A call that a limit does not cover ends the episode at once with `BUDGET_EXCEEDED`. The worker does not try it again.
 
 It does not decide what is allowed. The gateway does. It has no memory either: a worker that dies leaves nothing,
 and only the gateway's ledger says what left. With `open_outcomes: "settle"` a completed episode names an open act

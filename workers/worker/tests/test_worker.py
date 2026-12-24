@@ -255,6 +255,24 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             await self.work([httpx.Response(403, text="secret detail")], Tools())
         self.assertNotIn("secret", failed.exception.message)
 
+    async def test_money_that_ended_has_its_own_code(self) -> None:
+        for status, reason, code in (
+            (403, "BUDGET_EXCEEDED", "BUDGET_EXCEEDED"),
+            (403, "EFFECT_OUT_OF_SCOPE", "MODEL_ERROR"),
+            (401, "BUDGET_EXCEEDED", "MODEL_ERROR"),
+        ):
+            refusal = httpx.Response(
+                status, headers={"X-Helm-Reason-Code": reason}, text="secret detail"
+            )
+            tools = Tools({"status": "succeeded"})
+            first = message(use("helm_mail_send", {"to": "a"}))
+            with self.assertRaises(EpisodeFailed) as failed:
+                await self.work([first, refusal, DONE], tools)
+            self.assertEqual(failed.exception.code, code)
+            self.assertNotIn("secret", failed.exception.message)
+            self.assertEqual(len(tools.sent), 1)
+            self.assertEqual(self.slept, [])
+
     async def test_lost_answer_is_asked_for_again_with_the_same_request(self) -> None:
         for lost in (httpx.ReadError("gone"), httpx.Response(502), httpx.Response(200, text="<")):
             tools = Tools(lost, {"status": "succeeded"})
@@ -590,7 +608,8 @@ class EndTest(unittest.TestCase):
     def test_an_open_act_outlives_every_failure(self) -> None:
         mail, down = message(use("helm_mail_send", {"to": "a"})), httpx.Response(529)
         refusal = message({"type": "text", "text": "No."}, stop="refusal")
-        endings = ([mail, down, down], [mail, refusal], [mail, mail, mail])
+        spent = httpx.Response(403, headers={"X-Helm-Reason-Code": "BUDGET_EXCEEDED"})
+        endings = ([mail, down, down], [mail, refusal], [mail, spent], [mail, mail, mail])
         for replies in endings:
             tools = Tools({"status": "unknown", "attempt_id": "a1"})
             state, payload, _ = self.end(replies, tools, open_outcomes="settle")
