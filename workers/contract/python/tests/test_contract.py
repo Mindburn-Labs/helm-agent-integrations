@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from helm_worker_contract import (  # noqa: E402
     EPISODE_MEDIA_TYPE,
     EXTENSION_URI,
+    FAILED_CODES,
+    REJECTED_CODES,
     STATUS_MEDIA_TYPE,
     TARGET_REFUSAL_CODE,
     Episode,
@@ -390,6 +392,10 @@ class AgentCardTests(unittest.TestCase):
         self.assertIn(EPISODE_MEDIA_TYPE, card["defaultInputModes"])
         self.assertNotIn("{{", json.dumps(card))
         self.assertEqual(card["name"], "HELM worker (langgraph)")
+
+    def test_the_schema_and_the_code_lists_agree(self) -> None:
+        error = load_schema("status.v1")["properties"]["error"]["properties"]
+        self.assertEqual(sorted(error["code"]["enum"]), sorted(REJECTED_CODES + FAILED_CODES))
 
     def test_schemas_are_loadable(self) -> None:
         for name in ("episode.v1", "status.v1", "proposal.v1", "report.v1"):

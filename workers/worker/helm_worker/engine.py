@@ -126,6 +126,11 @@ async def _once(http: httpx.AsyncClient, dialect: Dialect, url: str, body: bytes
             reason = f"HTTP {response.status_code}"
             if response.status_code in (409, 429) or response.status_code >= 500:
                 raise _Retry(reason, down=True, wait=_pause(response))
+            why = response.headers.get("X-Helm-Reason-Code")
+            if response.status_code == 403 and why == "BUDGET_EXCEEDED":
+                raise EpisodeFailed(
+                    "BUDGET_EXCEEDED", "A limit for this work does not cover the next model call."
+                )
             raise EpisodeFailed("MODEL_ERROR", f"The model gateway refused the call: {reason}.")
         return dialect.read([event async for event in _events(response, first_word)])
     except (StreamError, httpx.RequestError, ValueError, LookupError, TypeError) as exc:

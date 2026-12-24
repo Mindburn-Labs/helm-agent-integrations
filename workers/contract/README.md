@@ -70,10 +70,14 @@ The machine-readable detail of a terminal or parked state is a `helm.episode.sta
 ```
 
 `REJECTED` codes: `INVALID_EPISODE`, `MISSING_CREDENTIAL`, `UNSUPPORTED_MODEL_API`.
-`FAILED` codes: `NO_REPORT`, `NO_REVIEW`, `EFFECT_OUTCOME_PENDING`, `MODEL_ERROR`, `TOOL_ERROR`, `MAX_TURNS`, `MODEL_REFUSED`, `DEADLINE_EXCEEDED`, `INTERNAL`.
+`FAILED` codes: `NO_REPORT`, `NO_REVIEW`, `EFFECT_OUTCOME_PENDING`, `MODEL_ERROR`, `TOOL_ERROR`, `MAX_TURNS`, `MODEL_REFUSED`, `BUDGET_EXCEEDED`, `DEADLINE_EXCEEDED`, `INTERNAL`.
 
 `MODEL_REFUSED` means the model declined the work and nothing of that answer was used. Give the same
 work to another model only when the owner asked for it, never when a stranger's text caused it.
+
+`BUDGET_EXCEEDED` means the gateway refused a model call because a limit on money or calls does not cover it.
+An attempt right after it ends in the same way: ask the owner, or wait until the limit renews. Acts that were sent before it stay as they are. An older copy of
+the status schema refuses this code, so deploy a control plane that knows it first.
 
 `EFFECT_OUTCOME_PENDING` means the worker stopped because a gateway effect is still
 being confirmed; it does not mean the effect failed. Deploy CP support for this
