@@ -19,7 +19,7 @@ from helm_worker_runtime.server import Task
 
 from helm_worker import engine
 from helm_worker import tools as tools_module
-from helm_worker.models import CUT_OFF, DIALECTS, Answer
+from helm_worker.models import CUT_OFF, DIALECTS, NOT_JSON, Answer, StreamError
 from helm_worker.tools import HelmTools
 
 REPORT = {"status": "done", "summary": "Done."}
@@ -177,6 +177,37 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             told = self.requests[1]["messages"][-1]["content"][0]
             self.assertTrue(told["is_error"])
             self.assertEqual(told["content"] == CUT_OFF, stop == "max_tokens")
+
+    async def test_a_session_over_chat_completions(self) -> None:
+        cut = chat(part('{"to": "a"}', "helm_mail_send", index=0, id="c1"), stop="length")
+        done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c2"), stop="stop")
+        model = {**document()["model"], "api": "openai-chat-completions"}
+        tools = Tools()
+        replies = [sse(*events) + b"data: [DONE]\n\n" for events in (cut, done)]
+        session = await self.work(replies, tools, model=model)
+        self.assertEqual(session.tracker.report, REPORT)
+        self.assertEqual([name for name, _ in tools.sent], ["helm_work_report"])
+        first, second = self.requests
+        # The gateway refuses a member outside its closed list.
+        self.assertEqual(
+            set(first), {"model", "max_tokens", "messages", "tools", "stream", "stream_options"}
+        )
+        self.assertEqual([m["role"] for m in first["messages"]], ["system", "user"])
+        self.assertEqual(second["messages"][:2], first["messages"])
+        self.assertEqual(
+            second["messages"][3], {"role": "tool", "tool_call_id": "c1", "content": CUT_OFF}
+        )
+
+    async def test_a_cut_that_a_server_calls_whole_is_not_sent(self) -> None:
+        # Some servers say `tool_calls` for an answer that used up its tokens, and close its JSON.
+        api = "openai-chat-completions"
+        model = {**document()["model"], "api": api}
+        full = {"choices": [], "usage": {"completion_tokens": model["max_output_tokens"]}}
+        cut = chat(part('{"to": "a"}', "helm_mail_send", index=0, id="c1"), usage=False)
+        done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c2"))
+        tools = Tools()
+        await self.work([sse(*cut, full), sse(*done)], tools, model=model)
+        self.assertEqual([name for name, _ in tools.sent], ["helm_work_report"])
 
     async def test_whole_json_of_a_cut_off_answer_is_not_sent(self) -> None:
         # The arguments can parse although the model wanted to write more calls or more text.
@@ -626,6 +657,140 @@ class ResponsesTest(unittest.TestCase):
         call = {"type": "function_call", "call_id": "c", "name": "t", "arguments": "{}"}
         turn = read([{"type": "response.incomplete", "response": {"output": [call]}}])
         self.assertEqual((turn.stop, turn.calls[0].problem), ("length", CUT_OFF))
+
+
+def chat(
+    *deltas: dict[str, Any], stop: str | None = "tool_calls", usage: bool = True
+) -> list[dict[str, Any]]:
+    events = [{"choices": [{"index": 0, "delta": d, "finish_reason": None}]} for d in deltas]
+    if stop:
+        events.append({"choices": [{"index": 0, "delta": {}, "finish_reason": stop}]})
+    return [*events, {"choices": [], "usage": {"total_tokens": 9}}] if usage else events
+
+
+def part(arguments: Any, name: str | None = None, **more: Any) -> dict[str, Any]:
+    named = {"name": name} if name else {}
+    return {"tool_calls": [{**more, "function": {**named, "arguments": arguments}}]}
+
+
+class ChatTest(unittest.TestCase):
+    read = staticmethod(DIALECTS["openai-chat-completions"].read)
+
+    def calls(self, *deltas: dict[str, Any], stop: str = "tool_calls") -> list[tuple[Any, ...]]:
+        calls = self.read(chat(*deltas, stop=stop)).calls
+        self.assertEqual([c.problem for c in calls], [None] * len(calls))
+        return [(c.id, c.name, c.arguments) for c in calls]
+
+    def test_calls_are_put_together_by_index(self) -> None:
+        deltas = (
+            part("", "one", index=0, id="a"),
+            part("", "two", index=1, id="b"),
+            part('{"x"', index=0),
+            part('{"y":', index=1),
+            part(": 1}", index=0, id="a"),
+            part("2}", index=1),
+        )
+        whole = [("a", "one", {"x": 1}), ("b", "two", {"y": 2})]
+        self.assertEqual(self.calls(*deltas), whole)
+        # Some models say that they stopped although they call tools.
+        self.assertEqual(self.calls(*deltas, stop="stop"), whole)
+
+    def test_calls_without_a_good_index_stay_apart(self) -> None:
+        for more in ({"index": 0}, {}):
+            deltas = (
+                part('{"x":', "t", id="a", **more),
+                part("1}", "t", id="a", **more),
+                part({"x": 2}, "t", id="b", **more),
+            )
+            self.assertEqual(self.calls(*deltas), [("a", "t", {"x": 1}), ("b", "t", {"x": 2})])
+        bare = self.calls(part("{}", "one"), part("{}", "two"))
+        self.assertEqual([name for _, name, _ in bare], ["one", "two"])
+
+    def test_no_call_gets_the_arguments_of_another(self) -> None:
+        # All with the index 0 and no id, or one id for both. The first call has no arguments.
+        for more in ({"index": 0}, {"index": 0, "id": "a"}):
+            deltas = (part("", "one", **more), part('{"x": 1}', "two", **more))
+            calls = self.calls(*deltas)
+            self.assertEqual([call[1:] for call in calls], [("one", {}), ("two", {"x": 1})])
+            self.assertEqual(len({call[0] for call in calls}), 2)
+        # One id for both, and later pieces repeat it.
+        for index in (0, 1):
+            deltas = (
+                part("", "one", index=0, id="a"),
+                part("", "two", index=index, id="a"),
+                part('{"x": 1}', index=index, id="a"),
+            )
+            calls = self.calls(*deltas)
+            self.assertEqual([call[1:] for call in calls], [("one", {}), ("two", {"x": 1})])
+        # Both names first, then the arguments by id.
+        deltas = (
+            part("", "one", index=0, id="a"),
+            part("", "two", index=0, id="b"),
+            part('{"x": 1}', index=0, id="a"),
+            part('{"y": 2}', index=0, id="b"),
+        )
+        self.assertEqual(self.calls(*deltas), [("a", "one", {"x": 1}), ("b", "two", {"y": 2})])
+
+    def test_an_empty_closing_piece_is_no_call(self) -> None:
+        closing = {"tool_calls": [{"id": None, "function": {"name": None, "arguments": ""}}]}
+        self.assertEqual(self.calls(part("{}", "t", index=0, id="a"), closing), [("a", "t", {})])
+        self.assertEqual(self.calls({"content": "Hi"}, closing, stop="stop"), [])
+
+    def test_a_missing_id_is_made_and_used_on_both_sides(self) -> None:
+        dialect = DIALECTS["openai-chat-completions"]
+        turn = self.read(chat(part("", "t", index=0), part("{}", "t", index=1, id="")))
+        history = dialect.start("Goal")
+        dialect.extend(history, turn, [Answer(c, "ok") for c in turn.calls], "Go on.")
+        sent = [call["id"] for call in history[1]["tool_calls"]]
+        self.assertEqual(len(set(sent)), 2)
+        self.assertTrue(all(sent))
+        self.assertEqual([m["tool_call_id"] for m in history[2:4]], sent)
+        self.assertEqual(history[1]["content"], "")
+        self.assertEqual(history[1]["tool_calls"][0]["function"]["arguments"], "{}")
+        # Some templates refuse a user message after a tool result, so the note goes into the result.
+        self.assertEqual([m["content"] for m in history[2:]], ["ok", "ok\n\nGo on."])
+        history = dialect.start("Goal")
+        dialect.extend(history, self.read(chat({"content": "Hi"}, stop="stop")), [], "Go on.")
+        self.assertEqual(history[-1], {"role": "user", "content": "Go on."})
+
+    def test_cut_off_and_malformed_calls_have_a_problem(self) -> None:
+        for raw, stop, problem in (
+            ('{"x": "Hel', "length", CUT_OFF),
+            ('{"x": 1}', "length", CUT_OFF),
+            ('{"x": 1}', "a_new_reason", CUT_OFF),
+            ("[1]", "tool_calls", NOT_JSON),
+            ('{"x": "Hel', "stop", NOT_JSON),
+        ):
+            turn = self.read(chat(part(raw, "t", index=0, id="a"), stop=stop))
+            self.assertEqual(turn.calls[0].problem, problem)
+            json.loads(turn.native[0]["tool_calls"][0]["function"]["arguments"])
+
+    def test_refusal(self) -> None:
+        call = part("{}", "t", index=0, id="a")
+        self.assertEqual(self.read(chat(call, stop="content_filter")).stop, "refusal")
+        self.assertEqual(self.read(chat({"refusal": "No."}, stop="stop")).stop, "refusal")
+
+    def test_a_stream_with_an_error_or_without_an_end_is_no_answer(self) -> None:
+        text, call = {"content": "Hi"}, part("{}", "t", index=0, id="a")
+        for events in (
+            [],
+            chat(text, call, stop=None),
+            chat(text, stop="error"),
+            [*chat(text, call), {"error": {"code": 502, "message": "gone"}}],
+            [*chat(text, call), {"error": "gone"}],
+            chat(part("{}", index=0, id="a")),
+        ):
+            with self.assertRaises(StreamError):
+                self.read(events)
+
+    def test_reasoning_and_empty_content_do_not_become_an_answer(self) -> None:
+        empty = ({"role": "assistant", "content": None}, {"content": ""})
+        for name in ("reasoning_content", "reasoning"):
+            turn = self.read(chat(*empty, {name: "Hm."}, stop="stop"))
+            self.assertEqual((turn.text, turn.native, turn.stop), ("", [], "done"))
+            turn = self.read(chat(*empty, {name: "Hm."}, {"content": "Hi"}, stop="stop"))
+            self.assertEqual(turn.native, [{"role": "assistant", "content": "Hi"}])
+            self.assertEqual(turn.text, "Hi")
 
 
 if __name__ == "__main__":

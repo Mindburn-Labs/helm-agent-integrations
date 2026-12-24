@@ -110,7 +110,7 @@ def main() -> int:
             "openai-agents": ("openai-responses",),
             "langgraph": ("openai-chat-completions", "anthropic-messages"),
             "openclaw": ("openai-responses",),
-            "helm-worker": ("anthropic-messages", "openai-responses"),
+            "helm-worker": ("anthropic-messages", "openai-responses", "openai-chat-completions"),
         }[framework]
         for sid in args.scenario or SCENARIOS:
             for api in apis[:1] if SCENARIOS[sid].api_independent else apis:
