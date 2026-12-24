@@ -5,7 +5,8 @@ appends a turn and its tool results to the history in the API's own shape.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
@@ -74,6 +75,9 @@ class Messages:
     """Anthropic Messages, with the prompt cache on the fixed prefix and on the last message."""
 
     path = "/v1/messages"
+
+    def effort(self, word: str) -> dict[str, Any]:
+        return {"output_config": {"effort": word}}
 
     def start(self, user: str) -> list[dict[str, Any]]:
         return [{"role": "user", "content": [{"type": "text", "text": user}]}]
@@ -172,6 +176,9 @@ class Responses:
 
     path = "/v1/responses"
 
+    def effort(self, word: str) -> dict[str, Any]:
+        return {"reasoning": {"effort": word}}
+
     def start(self, user: str) -> list[dict[str, Any]]:
         return [{"role": "user", "content": user}]
 
@@ -256,6 +263,9 @@ class Chat:
     it is not the answer, and the gateway refuses it as a member of a message."""
 
     path = "/v1/chat/completions"
+
+    def effort(self, word: str) -> dict[str, Any]:
+        return {"reasoning_effort": word}
 
     def start(self, user: str) -> list[dict[str, Any]]:
         return [{"role": "user", "content": user}]
@@ -369,3 +379,14 @@ DIALECTS: dict[str, Dialect] = {
     "openai-responses": Responses(),
     "openai-chat-completions": Chat(),
 }
+
+
+def effort_setting(env: Mapping[str, str]) -> str | None:
+    """How hard the model shall think. The words differ between models, so only the form is checked."""
+    word = env.get("HELM_WORKER_EFFORT")
+    if word is not None and not re.fullmatch("[a-z]{1,16}", word):
+        raise SystemExit(
+            "HELM_WORKER_EFFORT must be one lower-case word of at most 16 letters, such as high. "
+            "Leave it unset for the default of the model."
+        )
+    return word
