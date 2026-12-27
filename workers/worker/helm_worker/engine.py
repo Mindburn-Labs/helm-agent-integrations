@@ -41,9 +41,10 @@ MAX_REQUEST_BYTES = 200_000  # a session whose request is larger closes
 # the worker asks for half of it, down to this many tokens: a report still fits.
 LEAST_ANSWER = 2_000
 # One answer: until its first sign of life, until its first event, between two of them, and as a whole,
-# a second request for it included. A thought is an event, a ping is none. Healthy calls began within 34
-# seconds, so one that pings for twice as long is left. A model can think for minutes and send only pings,
-# so the second request waits for as long as the whole answer may take, as long as pings come.
+# a second request for it included. Healthy calls began within 34 seconds, so one that only pings for twice
+# as long is left. After the first event a ping is a sign of life: a model can think for minutes, and a
+# maker can leave out the text of the thought, so that only pings come. The second request waits through
+# pings from its start, for as long as the whole answer may take.
 FIRST_SIGN_SECONDS, FIRST_EVENT_SECONDS = 60.0, 70.0
 QUIET_SECONDS, ANSWER_SECONDS = 120.0, 600.0
 MAX_ANSWER_BYTES = 32 * 1024 * 1024
@@ -96,8 +97,8 @@ async def _events(
     response: httpx.Response, end: float, patient: bool, first: float
 ) -> AsyncIterator[dict[str, Any]]:
     """The JSON events of a stream. No gap may be long, and the whole answer has a limit in time, at
-    `end`, and in bytes. The first event comes by `first`. `patient`: a ping and a comment count as a
-    sign of life."""
+    `end`, and in bytes. The first event comes by `first`. From then on a ping and a comment count as a
+    sign of life, and with `patient` from the start."""
     chunks, clock = response.aiter_bytes(), asyncio.get_running_loop().time
     deadline = min(first, end)
     size, seen, buffer, data = 0, 0, bytearray(), b""
@@ -126,6 +127,7 @@ async def _events(
                     event = json.loads(data)
                     if event.get("type") != "ping":
                         deadline = min(clock() + QUIET_SECONDS, end)
+                        patient = True
                     yield event
                 data = b""
         seen = len(buffer)

@@ -696,6 +696,30 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             await self.work([httpx.Response(200, content=begins())], Tools())
         self.assertEqual(len(self.requests), 1)
 
+    async def test_a_thought_without_text_is_waited_for(self) -> None:
+        # Claude leaves out the text of a thought by default: the block opens, and pings follow until it ends.
+        async def thinks() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            for _ in range(15):
+                yield sse({"type": "ping"})
+                await SLEEP(0.02)
+            yield DONE
+
+        with patch.object(engine, "QUIET_SECONDS", 0.1):
+            session = await self.work([httpx.Response(200, content=thinks())], Tools())
+        self.assertEqual((session.tracker.report, len(self.requests)), (REPORT, 1))
+
+    async def test_an_answer_that_began_and_stopped_is_left(self) -> None:
+        async def stops() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            yield sse({"type": "ping"})
+            await SLEEP(60)
+
+        with patch.object(engine, "QUIET_SECONDS", 0.1):
+            lost = httpx.Response(200, content=stops())
+            await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
+        self.assertEqual(len(self.requests), 2)
+
     async def test_the_second_request_starts_at_once(self) -> None:
         async def pings() -> Any:
             while True:
