@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import ssl
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -205,6 +206,25 @@ def _fit(result: ToolResult, room: int) -> str:
     return f"{text[:kept]}\n[HELM cut this answer here. {len(text) - kept} more characters.{said}]"
 
 
+PAGE = re.compile(r"<!doctype html\b.*?</head\s*>", re.IGNORECASE | re.DOTALL)
+HAS_VIEWPORT = re.compile(r"<meta\b[^>]*\bname\s*=\s*[\"']?viewport\b", re.IGNORECASE)
+VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+
+
+def _for_a_phone(summary: str) -> str:
+    """The report with a viewport line in the head of its page. Without it a phone shows the page tiny.
+    It stands last in the head: the publisher wants the colors within the first two kilobytes."""
+
+    def add(found: re.Match[str]) -> str:
+        head = found.group()
+        if HAS_VIEWPORT.search(head):
+            return head
+        end = head.rfind("</")
+        return head[:end] + VIEWPORT + head[end:]
+
+    return PAGE.sub(add, summary)
+
+
 async def _act(session: Session, helm: HelmTools, call: Call, room: int) -> Answer:
     """Send one call to HELM, or say why it was not sent."""
     if call.problem:
@@ -215,6 +235,8 @@ async def _act(session: Session, helm: HelmTools, call: Call, room: int) -> Answ
     if refusal is not None:
         session.observe(call.name, sent, refusal)
         return Answer(call, refusal.text or "", True)
+    if call.name == REPORT_TOOL and isinstance(sent.get("summary"), str):
+        sent = {**sent, "summary": _for_a_phone(sent["summary"])}
     session.progress(f"Calling {call.name}.")
     if call.name not in helm.reads:
         session.sending(call.name, sent)

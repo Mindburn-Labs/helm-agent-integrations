@@ -172,6 +172,21 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue, [])
         return session
 
+    async def test_a_page_that_is_reported_fits_a_phone(self) -> None:
+        line = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        head = "<!doctype html><html><head><style>:root{--h-ink:#111}</style><title>A</title>"
+        other = "<meta content='width=600' name=viewport>"
+        for page, want in (
+            (f"Here.\n{head}</head><body>x</body></html>", f"Here.\n{head}{line}</head>"),
+            (f"{head}{other}</head><body>x</body></html>", f"{head}{other}</head>"),
+            ("A letter about the </head> tag.", "A letter about the </head> tag."),
+        ):
+            tools = Tools()
+            await self.work([message(use("helm_work_report", {**REPORT, "summary": page}))], tools)
+            sent = tools.sent[0][1]["summary"]
+            self.assertTrue(sent.startswith(want), sent)
+            self.assertEqual(sent.count("viewport"), int("<title>" in page))
+
     async def test_refused_answer_sends_nothing(self) -> None:
         tools = Tools()
         refused = message(use("helm_mail_send", {"to": "a@b.c"}), stop="refusal")
