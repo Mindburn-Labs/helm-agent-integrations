@@ -38,9 +38,9 @@ words. Do not send that text to the seat of an evaluator: the worker does not fi
   With five turns or two minutes left, the model is told once to write down what the next session needs.
 - A provider that is down or busy is asked five more times in about a minute. One that asks for a longer
   pause gets it, for at most 30 seconds at a time. An answer that is lost on its way, that does
-  not begin within 60 seconds, or that goes quiet for 2 minutes, is asked for once more only, because the
-  gateway holds its price. A ping or a comment is no part of an answer, so an answer of pings alone is left after
-  2 minutes too. The second request then waits through pings, because a model can think for minutes before its
+  not begin within 60 seconds, or that goes quiet for 2 minutes, is asked for once more only and at once, because
+  the gateway holds its price. A ping or a comment is no part of an answer, so an answer of pings alone is left
+  after 70 seconds. The second request then waits through pings, because a model can think for minutes before its
   first word. A whole answer has 10 minutes, a second request for it included. After that the episode ends with `MODEL_ERROR`
   and the control plane chooses the next route.
 - The gateway reserves the price of the longest answer. When the money that is left does not cover it, the worker

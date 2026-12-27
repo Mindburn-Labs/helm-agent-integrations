@@ -564,7 +564,10 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
 
         # Pings alone are no answer: the first request is left. The second one waits for the whole time.
         for sign in (sse({"type": "ping"}), b": keep-alive\n\n"):
-            with patch.object(engine, "QUIET_SECONDS", 0.1):
+            with (
+                patch.object(engine, "FIRST_EVENT_SECONDS", 0.1),
+                patch.object(engine, "QUIET_SECONDS", 0.1),
+            ):
                 replies = [httpx.Response(200, content=thinks(sign)) for _ in range(2)]
                 session = await self.work(replies, Tools())
             self.assertEqual(session.tracker.report, REPORT)
@@ -636,11 +639,31 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             await SLEEP(60)
 
         for first in ((), (sse({"type": "ping"}),)):
-            with patch.object(engine, "QUIET_SECONDS", 0.05):
+            with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
                 lost = httpx.Response(200, content=silent(*first))
                 session = await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
             self.assertEqual(session.tracker.report, REPORT)
             self.assertEqual(len(self.requests), 2)
+
+    async def test_an_answer_that_began_is_waited_for_longer_than_one_that_did_not(self) -> None:
+        async def begins() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            await SLEEP(0.15)
+            yield DONE
+
+        with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
+            await self.work([httpx.Response(200, content=begins())], Tools())
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_the_second_request_starts_at_once(self) -> None:
+        async def pings() -> Any:
+            while True:
+                yield sse({"type": "ping"})
+                await SLEEP(0.01)
+
+        with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
+            await self.work([httpx.Response(200, content=pings()), DONE], Tools())
+        self.assertEqual((len(self.requests), self.slept), (2, [0]))
 
     async def test_effort_goes_into_the_field_of_each_api(self) -> None:
         said = {

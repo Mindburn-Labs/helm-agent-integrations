@@ -39,10 +39,12 @@ MAX_REQUEST_BYTES = 200_000  # a session whose request is larger closes
 # The gateway reserves the price of the longest answer. Where the money that is left does not cover it,
 # the worker asks for half of it, down to this many tokens: a report still fits.
 LEAST_ANSWER = 2_000
-# One answer: until its first sign of life, between two parts of the answer, and as a whole, a second
-# request for it included. A ping is no part of it. A model can think for minutes and send only pings,
+# One answer: until its first sign of life, until its first event, between two of them, and as a whole,
+# a second request for it included. A thought is an event, a ping is none. Healthy calls began within 34
+# seconds, so one that pings for twice as long is left. A model can think for minutes and send only pings,
 # so the second request waits for as long as the whole answer may take, as long as pings come.
-FIRST_SIGN_SECONDS, QUIET_SECONDS, ANSWER_SECONDS = 60.0, 120.0, 600.0
+FIRST_SIGN_SECONDS, FIRST_EVENT_SECONDS = 60.0, 70.0
+QUIET_SECONDS, ANSWER_SECONDS = 120.0, 600.0
 MAX_ANSWER_BYTES = 32 * 1024 * 1024
 # A provider that is down or busy is waited for. An outage of a minute is an ordinary one.
 PAUSES, MAX_WAIT_SECONDS = (2.0, 4.0, 8.0, 16.0, 30.0), 30.0
@@ -75,12 +77,13 @@ class _Retry(Exception):
 
 
 async def _events(
-    response: httpx.Response, end: float, patient: bool
+    response: httpx.Response, end: float, patient: bool, first: float
 ) -> AsyncIterator[dict[str, Any]]:
     """The JSON events of a stream. No gap may be long, and the whole answer has a limit in time, at
-    `end`, and in bytes. `patient`: a ping and a comment count as a sign of life."""
+    `end`, and in bytes. The first event comes by `first`. `patient`: a ping and a comment count as a
+    sign of life."""
     chunks, clock = response.aiter_bytes(), asyncio.get_running_loop().time
-    deadline = min(clock() + QUIET_SECONDS, end)
+    deadline = min(first, end)
     size, seen, buffer, data = 0, 0, bytearray(), b""
     while True:
         try:
@@ -129,7 +132,8 @@ async def _once(
     effort: str | None,
     patient: bool,
 ) -> Turn:
-    left = end - asyncio.get_running_loop().time()
+    began = asyncio.get_running_loop().time()
+    left, first = end - began, began + FIRST_EVENT_SECONDS
     try:
         headers = {"Content-Type": "application/json"}
         request = http.build_request("POST", url, content=body, headers=headers)
@@ -153,7 +157,7 @@ async def _once(
             if response.status_code == 400 and effort:
                 reason += f". HELM_WORKER_EFFORT is {effort}, and not every model takes each word"
             raise EpisodeFailed("MODEL_ERROR", f"The model gateway refused the call: {reason}.")
-        return dialect.read([event async for event in _events(response, end, patient)])
+        return dialect.read([event async for event in _events(response, end, patient, first)])
     except (StreamError, httpx.RequestError, ValueError, LookupError, TypeError) as exc:
         raise _Retry(f"the stream failed: {type(exc).__name__}") from exc
     finally:
@@ -183,7 +187,7 @@ async def _ask(
             if failures > 1 or waits > len(PAUSES) or (exc.wait or 0) > MAX_WAIT_SECONDS:
                 message = f"The model did not answer: {exc}."
                 raise EpisodeFailed("MODEL_ERROR", message) from exc
-            pause = max(PAUSES[waits - 1] if exc.down else 1.0, exc.wait or 0)
+            pause = max(PAUSES[waits - 1] if exc.down else 0, exc.wait or 0)
             if clock() + pause >= end:
                 message = f"The model did not finish its answer in time: {exc}."
                 raise EpisodeFailed("MODEL_ERROR", message) from exc
