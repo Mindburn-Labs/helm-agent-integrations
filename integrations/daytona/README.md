@@ -19,4 +19,4 @@ receipts/samples/daytona-sandbox-unbounded-egress-deny.json
 receipts/samples/daytona-ssh-grant-escalate.json
 ```
 
-This is a HELM-compatible example, not an official Daytona integration.
+HELM-compatible example for Daytona.
