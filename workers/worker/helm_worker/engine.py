@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import ssl
 from collections.abc import AsyncIterator
@@ -29,6 +30,7 @@ from helm_worker_runtime import EpisodeFailed, Session
 from .models import CUT_OFF, DIALECTS, Answer, Call, Dialect, StreamError, Turn
 from .tools import HelmTools
 
+LOG = logging.getLogger(__name__)
 MAX_TURNS = 60
 # The model hears that its session ends while it can still write down what the next one needs.
 LAST_TURNS, LAST_SECONDS = 5, 120
@@ -102,6 +104,8 @@ async def _events(
     chunks, clock = response.aiter_bytes(), asyncio.get_running_loop().time
     deadline = min(first, end)
     size, seen, buffer, data = 0, 0, bytearray(), b""
+    began = heard = clock()
+    events = pings = 0
     while True:
         try:
             chunk = await asyncio.wait_for(anext(chunks), max(deadline - clock(), 0))
@@ -109,7 +113,10 @@ async def _events(
             return
         except asyncio.TimeoutError as exc:
             why = "its ten minutes are over" if deadline >= end else "the provider went quiet"
-            raise _Retry(why) from exc
+            # With this a quiet provider and a lost connection can be told apart: pings go on, or nothing comes.
+            said = f"{events} events and {pings} pings in {clock() - began:.0f} s"
+            raise _Retry(f"{why} ({said}, the last byte {clock() - heard:.0f} s ago)") from exc
+        heard = clock()
         if patient:
             deadline = min(clock() + QUIET_SECONDS, end)
         size += len(chunk)
@@ -125,7 +132,9 @@ async def _events(
             elif not line and data:
                 if data != b"[DONE]":
                     event = json.loads(data)
+                    pings += event.get("type") == "ping"
                     if event.get("type") != "ping":
+                        events += 1
                         deadline = min(clock() + QUIET_SECONDS, end)
                         patient = True
                     yield event
@@ -205,6 +214,7 @@ async def _ask(
                 waits += 1
             else:
                 failures += 1
+                LOG.warning("a model call brought no answer: %s", exc)
                 lost.add()
             if failures > 1 or waits > len(PAUSES) or (exc.wait or 0) > MAX_WAIT_SECONDS:
                 message = f"The model did not answer: {exc}."

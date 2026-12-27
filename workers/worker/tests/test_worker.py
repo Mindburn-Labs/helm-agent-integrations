@@ -717,8 +717,10 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(engine, "QUIET_SECONDS", 0.1):
             lost = httpx.Response(200, content=stops())
-            await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
+            with self.assertLogs("helm_worker.engine", "WARNING") as told:
+                await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
         self.assertEqual(len(self.requests), 2)
+        self.assertRegex(told.output[0], r"1 events and 1 pings in 0 s, the last byte 0 s ago")
 
     async def test_the_second_request_starts_at_once(self) -> None:
         async def pings() -> Any:
