@@ -59,6 +59,10 @@ knows, such as `low` or `high`. The worker sends it as `output_config.effort` (A
 provider's default applies. A value of another form, an empty one too, stops the worker at its start. A word that the
 model does not know makes the provider refuse each call.
 
+`HELM_WORKER_UNANSWERED_LEFT` is one digit: how many more model calls of this work may be sent and bring no answer.
+The next one ends the episode with `MODEL_ERROR`, because the provider may charge for each. Without it there is no bound
+beyond the one second try of each answer.
+
 ## Checks
 
 ```bash

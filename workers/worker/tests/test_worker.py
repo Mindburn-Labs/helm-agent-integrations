@@ -23,7 +23,15 @@ from helm_worker_runtime.server import Task
 
 from helm_worker import engine
 from helm_worker import tools as tools_module
-from helm_worker.models import CUT_OFF, DIALECTS, NOT_JSON, Answer, StreamError, effort_setting
+from helm_worker.models import (
+    CUT_OFF,
+    DIALECTS,
+    NOT_JSON,
+    Answer,
+    StreamError,
+    effort_setting,
+    unanswered_setting,
+)
 from helm_worker.tools import HelmTools
 
 REPORT = {"status": "done", "summary": "Done."}
@@ -134,6 +142,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         tools: Tools,
         seconds: int = 900,
         effort: str | None = None,
+        unanswered_left: int | None = None,
         **more: Any,
     ) -> Session:
         episode = parse_episode(document(seconds, **more))
@@ -168,7 +177,9 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(answer)
         with patch.object(engine.asyncio, "sleep", sleep):
             async with httpx.AsyncClient(transport=transport) as http:
-                await engine._work(session, http, HelmTools(http, "http://helm/mcp"), effort)
+                await engine._work(
+                    session, http, HelmTools(http, "http://helm/mcp"), effort, unanswered_left
+                )
         self.assertEqual(queue, [])
         return session
 
@@ -268,6 +279,18 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(EpisodeFailed) as failed:
                 await self.work([failure, failure], Tools())
             self.assertEqual(failed.exception.code, "MODEL_ERROR")
+
+    async def test_a_call_too_many_without_an_answer_ends_the_session(self) -> None:
+        gone, mail = httpx.ReadError("gone"), message(use("helm_mail_send", {"to": "a"}))
+        session = await self.work([gone, mail, gone, DONE], Tools(), unanswered_left=2)
+        self.assertEqual(session.tracker.report, REPORT)
+        for left, replies in ((2, [gone, mail, gone, mail, gone]), (0, [gone])):
+            with self.assertRaises(EpisodeFailed) as failed:
+                await self.work(list(replies), Tools(), unanswered_left=left)
+            self.assertEqual(failed.exception.code, "MODEL_ERROR")
+            self.assertIn("brought no answer", str(failed.exception))
+        # A provider that is down took no call, so nothing is lost.
+        await self.work([httpx.Response(503), DONE], Tools(), unanswered_left=0)
 
     async def test_busy_provider_is_waited_for_as_it_asks(self) -> None:
         busy = httpx.Response(429, headers={"retry-after": "7"})
@@ -755,11 +778,19 @@ class SettingTest(unittest.TestCase):
 
     def test_the_setting_reaches_the_engine(self) -> None:
         with (
-            patch.dict(os.environ, {"HELM_WORKER_EFFORT": "low"}),
+            patch.dict(
+                os.environ, {"HELM_WORKER_EFFORT": "low", "HELM_WORKER_UNANSWERED_LEFT": "1"}
+            ),
             patch("helm_worker_runtime.serve_worker") as serve,
         ):
             runpy.run_module("helm_worker", run_name="__main__")
-        self.assertEqual(serve.call_args.args[2].keywords, {"effort": "low"})
+        self.assertEqual(serve.call_args.args[2].keywords, {"effort": "low", "unanswered_left": 1})
+
+    def test_the_bound_on_lost_answers_is_one_digit(self) -> None:
+        for wrong in ("", "-1", "10", "two"):
+            with self.assertRaises(SystemExit, msg=wrong):
+                unanswered_setting({"HELM_WORKER_UNANSWERED_LEFT": wrong})
+        self.assertIsNone(unanswered_setting({}))
 
 
 class EndTest(unittest.TestCase):

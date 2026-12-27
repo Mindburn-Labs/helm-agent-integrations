@@ -12,7 +12,7 @@ import json
 import re
 import ssl
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -75,6 +75,21 @@ class _Retry(Exception):
     def __init__(self, reason: str, *, down: bool = False, wait: float | None = None) -> None:
         super().__init__(reason)
         self.down, self.wait = down, wait
+
+
+@dataclass
+class _Lost:
+    """The calls of this session that were sent and brought no answer. The provider may charge for each,
+    so the one after the last of `left` ends the session. None: no bound."""
+
+    left: int | None = None
+    count: int = 0
+
+    def add(self) -> None:
+        self.count += 1
+        if self.left is not None and self.count > self.left:
+            message = "Too many model calls of this work brought no answer."
+            raise EpisodeFailed("MODEL_ERROR", message)
 
 
 async def _events(
@@ -170,7 +185,8 @@ async def _ask(
     http: httpx.AsyncClient,
     dialect: Dialect,
     body: bytes,
-    effort: str | None = None,
+    effort: str | None,
+    lost: _Lost,
 ) -> Turn:
     """One answer: a lost one is asked for once more, and a provider that is down is waited for."""
     url = session.episode.model.base_url + dialect.path
@@ -185,6 +201,7 @@ async def _ask(
                 waits += 1
             else:
                 failures += 1
+                lost.add()
             if failures > 1 or waits > len(PAUSES) or (exc.wait or 0) > MAX_WAIT_SECONDS:
                 message = f"The model did not answer: {exc}."
                 raise EpisodeFailed("MODEL_ERROR", message) from exc
@@ -251,7 +268,11 @@ async def _act(session: Session, helm: HelmTools, call: Call, room: int) -> Answ
 
 
 async def _work(
-    session: Session, http: httpx.AsyncClient, helm: HelmTools, effort: str | None = None
+    session: Session,
+    http: httpx.AsyncClient,
+    helm: HelmTools,
+    effort: str | None = None,
+    unanswered_left: int | None = None,
 ) -> None:
     episode = session.episode
     dialect = DIALECTS[episode.model.api]
@@ -272,6 +293,7 @@ async def _work(
     if not judges:
         digest = hashlib.sha256(episode.seat.instructions.encode()).hexdigest()
         session.progress(f"Instruction sha256:{digest}.")
+    lost = _Lost(unanswered_left)
     closing = reminded = False
     turn_number, last_turn = 0, MAX_TURNS
     longest = episode.model.max_output_tokens
@@ -286,7 +308,7 @@ async def _work(
             if len(body) > MAX_REQUEST_BYTES:
                 last_turn = min(last_turn, turn_number + LAST_TURNS)
             try:
-                turn = await _ask(session, http, dialect, body, effort)
+                turn = await _ask(session, http, dialect, body, effort, lost)
                 break
             except EpisodeFailed as exc:
                 if exc.code != "BUDGET_EXCEEDED" or longest <= LEAST_ANSWER:
@@ -335,7 +357,9 @@ async def _work(
     raise EpisodeFailed("MAX_TURNS", f"The session reached its limit after {turn_number} turns.")
 
 
-async def run(session: Session, effort: str | None = None) -> None:
+async def run(
+    session: Session, effort: str | None = None, unanswered_left: int | None = None
+) -> None:
     headers = {"Authorization": f"Bearer {session.token}"}
     timeout = httpx.Timeout(connect=10, read=None, write=30, pool=10)
     # The default context trusts SSL_CERT_FILE, where the control plane puts the gateway's CA.
@@ -343,4 +367,5 @@ async def run(session: Session, effort: str | None = None) -> None:
     async with httpx.AsyncClient(
         headers=headers, timeout=timeout, trust_env=False, verify=trust
     ) as http:
-        await _work(session, http, HelmTools(http, session.episode.tools.mcp_url), effort)
+        helm = HelmTools(http, session.episode.tools.mcp_url)
+        await _work(session, http, helm, effort, unanswered_left)
