@@ -257,7 +257,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_outage_of_a_minute_does_not_end_the_session(self) -> None:
         hurried = httpx.Response(503, headers={"retry-after": "0"})
         away = (httpx.ConnectError("down"), httpx.ConnectTimeout("dropped"))
-        down = (httpx.Response(502), httpx.Response(504), httpx.Response(529))
+        down = (httpx.Response(502), httpx.Response(503), httpx.Response(529))
         for failure in (*down, hurried, *away):
             tools = Tools()
             session = await self.work([failure] * 5 + [DONE], tools)
@@ -270,7 +270,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_answer_that_may_be_paid_for_is_asked_for_only_once_more(self) -> None:
         cut = message(use("helm_mail_send", {"to": "a"}))[:-40]
-        lost = (httpx.ReadTimeout("slow"), httpx.ReadError("gone"), cut)
+        lost = (httpx.ReadTimeout("slow"), httpx.ReadError("gone"), httpx.Response(504), cut)
         for failure in lost:
             tools = Tools()
             session = await self.work([failure, DONE], tools)
@@ -281,14 +281,17 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failed.exception.code, "MODEL_ERROR")
 
     async def test_a_call_too_many_without_an_answer_ends_the_session(self) -> None:
-        gone, mail = httpx.ReadError("gone"), message(use("helm_mail_send", {"to": "a"}))
-        session = await self.work([gone, mail, gone, DONE], Tools(), unanswered_left=2)
-        self.assertEqual(session.tracker.report, REPORT)
-        for left, replies in ((2, [gone, mail, gone, mail, gone]), (0, [gone])):
-            with self.assertRaises(EpisodeFailed) as failed:
-                await self.work(list(replies), Tools(), unanswered_left=left)
-            self.assertEqual(failed.exception.code, "MODEL_ERROR")
-            self.assertIn("brought no answer", str(failed.exception))
+        mail = message(use("helm_mail_send", {"to": "a"}))
+        # The gateway says 504 when it sent the call on and no answer came.
+        for gone in (httpx.ReadError("gone"), httpx.Response(504)):
+            session = await self.work([gone, mail, gone, DONE], Tools(), unanswered_left=2)
+            self.assertEqual(session.tracker.report, REPORT)
+            for left, replies in ((2, [gone, mail, gone, mail, gone]), (0, [gone] * 6)):
+                with self.assertRaises(EpisodeFailed) as failed:
+                    await self.work(list(replies), Tools(), unanswered_left=left)
+                self.assertEqual(failed.exception.code, "MODEL_ERROR")
+                self.assertIn("brought no answer", str(failed.exception))
+                self.assertEqual(len(self.requests), 5 if left else 1)
         # A provider that is down took no call, so nothing is lost.
         await self.work([httpx.Response(503), DONE], Tools(), unanswered_left=0)
 
