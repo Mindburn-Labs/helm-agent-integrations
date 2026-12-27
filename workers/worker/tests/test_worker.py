@@ -154,6 +154,8 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
                 return tools.answer(body)
             self.requests.append(body)
             reply = queue.pop(0)
+            if callable(reply):
+                reply = reply(body)
             if isinstance(reply, Exception):
                 raise reply
             return (
@@ -281,6 +283,43 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("secret", failed.exception.message)
             self.assertEqual(len(tools.sent), 1)
             self.assertEqual(self.slept, [])
+
+    async def test_a_work_near_the_end_of_its_money_still_reports(self) -> None:
+        # The gateway's rule: it reserves the price of the longest answer and refuses what does not fit
+        # into 1.00 dollar. The session really costs 0.45.
+        said = {"type": "function_call", "call_id": "c", "name": "helm_work_report"}
+        report = {**said, "arguments": json.dumps(REPORT)}
+        look = {**said, "name": "helm_record_list", "arguments": "{}"}
+        chat_look = chat(part("{}", "helm_record_list", index=0, id="c"), stop="stop")
+        chat_done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c"), stop="stop")
+
+        def whole(call: dict[str, Any]) -> bytes:
+            return sse({"type": "response.completed", "response": {"output": [call]}})
+
+        for api, field, reading, done in (
+            ("anthropic-messages", "max_tokens", message(use("helm_record_list", {})), DONE),
+            ("openai-responses", "max_output_tokens", whole(look), whole(report)),
+            ("openai-chat-completions", "max_tokens", sse(*chat_look), sse(*chat_done)),
+        ):
+            spent, turns = 0.0, [(0.20, reading), (0.20, reading), (0.05, done)]
+
+            def gateway(body: dict[str, Any], field: str = field, turns: Any = turns) -> Any:
+                nonlocal spent
+                if spent + 0.30 + body[field] * 10e-6 > 1.0:
+                    return httpx.Response(403, headers={"X-Helm-Reason-Code": "BUDGET_EXCEEDED"})
+                price, answer = turns.pop(0)
+                spent += price
+                return httpx.Response(200, content=answer)
+
+            model = {**document()["model"], "api": api, "max_output_tokens": 32_000}
+            replies = [gateway] * 4
+            tools = Tools({"status": "succeeded"}, {"status": "succeeded"})
+            session = await self.work(replies, tools, model=model)
+            self.assertEqual(session.tracker.report, REPORT)
+            self.assertEqual(round(spent, 2), 0.45)
+            self.assertEqual([r[field] for r in self.requests], [32_000] * 3 + [16_000])
+            self.assertNotIn(engine.MONEY_ENDS, json.dumps(self.requests[2]))
+            self.assertEqual(json.dumps(self.requests[3]).count(engine.MONEY_ENDS), 1)
 
     async def test_lost_answer_is_asked_for_again_with_the_same_request(self) -> None:
         for lost in (httpx.ReadError("gone"), httpx.Response(502), httpx.Response(200, text="<")):
@@ -523,10 +562,37 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
                 await SLEEP(0.02)
             yield DONE
 
+        # Pings alone are no answer: the first request is left. The second one waits for the whole time.
         for sign in (sse({"type": "ping"}), b": keep-alive\n\n"):
             with patch.object(engine, "QUIET_SECONDS", 0.1):
-                session = await self.work([httpx.Response(200, content=thinks(sign))], Tools())
+                replies = [httpx.Response(200, content=thinks(sign)) for _ in range(2)]
+                session = await self.work(replies, Tools())
             self.assertEqual(session.tracker.report, REPORT)
+            said = [e for e in self.events if "Asking again." in str(e)]
+            self.assertEqual((len(self.requests), len(said)), (2, 1))
+
+    async def test_an_answer_that_grows_is_not_left(self) -> None:
+        async def grows() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            for _ in range(10):
+                yield sse({"type": "content_block_start", "index": 9, "content_block": {}})
+                await SLEEP(0.02)
+            yield DONE
+
+        with (
+            patch.object(engine, "QUIET_SECONDS", 0.1),
+            patch.object(
+                engine.DIALECTS["anthropic-messages"].__class__,
+                "read",
+                lambda self,
+                events,
+                read=engine.DIALECTS["anthropic-messages"].__class__.read: read(
+                    self, [e for e in events if e.get("index") != 9]
+                ),
+            ),
+        ):
+            session = await self.work([httpx.Response(200, content=grows())], Tools())
+        self.assertEqual((session.tracker.report, len(self.requests)), (REPORT, 1))
 
     async def test_a_model_that_only_thinks_is_not_asked_again(self) -> None:
         async def pings() -> Any:
