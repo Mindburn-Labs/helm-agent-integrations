@@ -104,7 +104,7 @@ Precedence: plugin options > environment > documented defaults. **Missing requir
 - Public plugin contract (`src/opencode-contract.test.ts`): TypeScript checks the built module and hook signatures against the pinned `@opencode-ai/plugin` package; the test instantiates `server(input, options)`, verifies a DENY rejects `tool.execute.before`, and verifies ALLOW mints evidence through the public hook callbacks.
 - Boundary evidence records, cache bounding, transport rules, config typing.
 
-**NOT verified:** behavior inside a real opencode process (dispatcher behavior, version drift, interplay with other plugins, TUI/config surfaces), and the `permission.ask` hook path in production (no trigger site at the studied commit — see Known gaps). `src/opencode-types.ts` aliases the pinned public `@opencode-ai/plugin` types, so public-contract drift fails typecheck; a real-process test still requires an installed opencode runtime.
+The tests run against the pinned plugin types and hook callbacks. Check the dispatcher, plugin order and UI in the installed OpenCode version.
 
 ## Known gaps (audited against opencode @ `62e46412`, 2026-07-23)
 

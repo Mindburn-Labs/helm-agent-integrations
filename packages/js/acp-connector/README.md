@@ -198,7 +198,7 @@ Design mechanisms adapted from Rowboat (Apache-2.0) with attribution comments
 in each module; all code here is original. Deliberately NOT adopted: open fs
 handlers (full user FS reach), `yolo` permission policy, or implicit unsigned
 manifests. No terminal capability is advertised. This is a HELM-compatible
-example, not a production connector-certification or conformance claim. Static
+example. Static
 filesystem grants do not replace per-effect permits, ProofGraph entries, or a
 source-owned EvidencePack integration.
 

@@ -78,8 +78,7 @@ tokens, prompts and transcripts are not added to the observation envelope.
 Core `611e9f14` accepts the additive OpenClaw client and validates all four
 verdict fields without granting authority. Malformed or credential-shaped
 labels reject the whole observation; absent post-event metadata stays absent.
-Deployed CP support is required for intake. Source checks and contract
-fixtures do not prove deployed observation persistence or live T98.
+For live intake, check that the deployed Control Plane stores the observation.
 
 D19 admission and D20 worst-case reserve/cap/settlement remain gateway-owned.
 The SDK's zero cost display metadata grants no free model route. Native D6

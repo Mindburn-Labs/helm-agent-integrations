@@ -10,7 +10,6 @@ identify the framework. This adapter uses the actual public
 `openclaw/plugin-sdk/agent-core`, `openclaw/plugin-sdk/llm` and the published
 `@openclaw/ai` embedding port, rather than
 the upstream controller, embedded gateway or provider credential configuration.
-It does not claim an upstream endorsement.
 
 ## Execution boundary
 

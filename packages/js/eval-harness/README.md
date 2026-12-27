@@ -31,9 +31,9 @@ semantics; those stay with `helm-ai-kernel`.
 | History evaluation | Interface plus guard rails (field classification, pseudonyms, scrubbing, prompt guard, point in time, aggregates, bars) in `history.ts`; each pack writes the builder for its export |
 | Earned autonomy | Implemented as pure functions (`autonomy.ts`); storage of decisions and settings belongs to the control plane |
 | Worked example pack | `examples/lead-concierge`, synthetic, exercised end to end by the tests |
-| JSON Schema files for non-TypeScript consumers | Specified, not implemented: the TypeScript types and validator are the schema today |
-| A production `SpecialistClient` bound to the HELM gateway, and storage of qualification records | Specified, not implemented here |
-| Auditor sampling of steps that act within limits | Specified, not implemented |
+
+Use the TypeScript validator for pack inputs. The host supplies the
+`SpecialistClient`, stores qualification records and selects steps for audit.
 
 ## Install and test
 
