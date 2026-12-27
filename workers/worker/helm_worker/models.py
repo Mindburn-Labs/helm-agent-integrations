@@ -173,6 +173,12 @@ class Messages:
             content.append({"type": "text", "text": note})
         history.append({"role": "user", "content": content})
 
+    def say(self, history: list[dict[str, Any]], note: str) -> None:
+        """Add words to what the model reads next. Nothing before them changes, so its cache holds."""
+        last = history[-1]
+        content = [*last["content"], {"type": "text", "text": note}]
+        history[-1] = {**last, "content": content}
+
 
 class Responses:
     """OpenAI Responses without stored state: reasoning travels back encrypted."""
@@ -258,7 +264,10 @@ class Responses:
             for a in answers
         )
         if note:
-            history.append({"role": "user", "content": note})
+            self.say(history, note)
+
+    def say(self, history: list[dict[str, Any]], note: str) -> None:
+        history.append({"role": "user", "content": note})
 
 
 class Chat:
@@ -369,10 +378,14 @@ class Chat:
         history.extend(
             {"role": "tool", "tool_call_id": a.call.id, "content": a.text} for a in answers
         )
+        if note:
+            self.say(history, note)
+
+    def say(self, history: list[dict[str, Any]], note: str) -> None:
         # The templates of some models refuse a user message after a tool result.
-        if note and history[-1]["role"] != "assistant":
+        if history[-1]["role"] != "assistant":
             history[-1] = {**history[-1], "content": f"{history[-1]['content']}\n\n{note}"}
-        elif note:
+        else:
             history.append({"role": "user", "content": note})
 
 
@@ -393,3 +406,15 @@ def effort_setting(env: Mapping[str, str]) -> str | None:
             "Leave it unset for the default of the model."
         )
     return word
+
+
+def unanswered_setting(env: Mapping[str, str]) -> int | None:
+    """How many more model calls may bring no answer before the session ends. Unset: no bound."""
+    left = env.get("HELM_WORKER_UNANSWERED_LEFT")
+    if left is None:
+        return None
+    if not re.fullmatch("[0-9]", left):
+        raise SystemExit(
+            "HELM_WORKER_UNANSWERED_LEFT must be one digit. Leave it unset for no bound."
+        )
+    return int(left)

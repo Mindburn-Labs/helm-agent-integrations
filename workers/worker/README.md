@@ -38,11 +38,14 @@ words. Do not send that text to the seat of an evaluator: the worker does not fi
   With five turns or two minutes left, the model is told once to write down what the next session needs.
 - A provider that is down or busy is asked five more times in about a minute. One that asks for a longer
   pause gets it, for at most 30 seconds at a time. An answer that is lost on its way, that does
-  not begin within 60 seconds, or that goes quiet for 2 minutes, is asked for once more only, because the
-  gateway holds its price. Every ping and comment is a sign of life, so a model can think for minutes before
-  its first word. A whole answer has 10 minutes, a second request for it included. After that the episode ends with `MODEL_ERROR`
+  not begin within 60 seconds, or that goes quiet for 2 minutes, is asked for once more only and at once, because
+  the gateway holds its price. A ping or a comment is no part of an answer, so an answer of pings alone is left
+  after 70 seconds. Once an answer has begun, they are a sign of life: a thought can come without its text. The
+  second request waits through pings from its start, because a model can think for minutes before its first word. A whole answer has 10 minutes, a second request for it included. After that the episode ends with `MODEL_ERROR`
   and the control plane chooses the next route.
-- A call that a limit does not cover ends the episode at once with `BUDGET_EXCEEDED`. The worker does not try it again.
+- The gateway reserves the price of the longest answer. When the money that is left does not cover it, the worker
+  tells the model to report now and asks for half the length, down to 2,000 tokens. A call that is refused even
+  then ends the episode with `BUDGET_EXCEEDED`.
 
 It does not decide what is allowed. The gateway does. It has no memory either: a worker that dies leaves nothing,
 and only the gateway's ledger says what left. With `open_outcomes: "settle"` a completed episode names an open act
@@ -55,6 +58,10 @@ knows, such as `low` or `high`. The worker sends it as `output_config.effort` (A
 (OpenAI Responses) or `reasoning_effort` (Chat Completions). Without it the request has no such field, and the
 provider's default applies. A value of another form, an empty one too, stops the worker at its start. A word that the
 model does not know makes the provider refuse each call.
+
+`HELM_WORKER_UNANSWERED_LEFT` is one digit: how many more model calls of this work may be sent and bring no answer.
+The next one ends the episode with `MODEL_ERROR`, because the provider may charge for each. Without it there is no bound
+beyond the one second try of each answer.
 
 ## Checks
 

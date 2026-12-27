@@ -23,7 +23,15 @@ from helm_worker_runtime.server import Task
 
 from helm_worker import engine
 from helm_worker import tools as tools_module
-from helm_worker.models import CUT_OFF, DIALECTS, NOT_JSON, Answer, StreamError, effort_setting
+from helm_worker.models import (
+    CUT_OFF,
+    DIALECTS,
+    NOT_JSON,
+    Answer,
+    StreamError,
+    effort_setting,
+    unanswered_setting,
+)
 from helm_worker.tools import HelmTools
 
 REPORT = {"status": "done", "summary": "Done."}
@@ -134,6 +142,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         tools: Tools,
         seconds: int = 900,
         effort: str | None = None,
+        unanswered_left: int | None = None,
         **more: Any,
     ) -> Session:
         episode = parse_episode(document(seconds, **more))
@@ -154,6 +163,8 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
                 return tools.answer(body)
             self.requests.append(body)
             reply = queue.pop(0)
+            if callable(reply):
+                reply = reply(body)
             if isinstance(reply, Exception):
                 raise reply
             return (
@@ -166,9 +177,26 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(answer)
         with patch.object(engine.asyncio, "sleep", sleep):
             async with httpx.AsyncClient(transport=transport) as http:
-                await engine._work(session, http, HelmTools(http, "http://helm/mcp"), effort)
+                await engine._work(
+                    session, http, HelmTools(http, "http://helm/mcp"), effort, unanswered_left
+                )
         self.assertEqual(queue, [])
         return session
+
+    async def test_a_page_that_is_reported_fits_a_phone(self) -> None:
+        line = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        head = "<!doctype html><html><head><style>:root{--h-ink:#111}</style><title>A</title>"
+        other = "<meta content='width=600' name=viewport>"
+        for page, want in (
+            (f"Here.\n{head}</head><body>x</body></html>", f"Here.\n{head}{line}</head>"),
+            (f"{head}{other}</head><body>x</body></html>", f"{head}{other}</head>"),
+            ("A letter about the </head> tag.", "A letter about the </head> tag."),
+        ):
+            tools = Tools()
+            await self.work([message(use("helm_work_report", {**REPORT, "summary": page}))], tools)
+            sent = tools.sent[0][1]["summary"]
+            self.assertTrue(sent.startswith(want), sent)
+            self.assertEqual(sent.count("viewport"), int("<title>" in page))
 
     async def test_refused_answer_sends_nothing(self) -> None:
         tools = Tools()
@@ -229,7 +257,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_outage_of_a_minute_does_not_end_the_session(self) -> None:
         hurried = httpx.Response(503, headers={"retry-after": "0"})
         away = (httpx.ConnectError("down"), httpx.ConnectTimeout("dropped"))
-        down = (httpx.Response(502), httpx.Response(504), httpx.Response(529))
+        down = (httpx.Response(502), httpx.Response(503), httpx.Response(529))
         for failure in (*down, hurried, *away):
             tools = Tools()
             session = await self.work([failure] * 5 + [DONE], tools)
@@ -242,7 +270,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_answer_that_may_be_paid_for_is_asked_for_only_once_more(self) -> None:
         cut = message(use("helm_mail_send", {"to": "a"}))[:-40]
-        lost = (httpx.ReadTimeout("slow"), httpx.ReadError("gone"), cut)
+        lost = (httpx.ReadTimeout("slow"), httpx.ReadError("gone"), httpx.Response(504), cut)
         for failure in lost:
             tools = Tools()
             session = await self.work([failure, DONE], tools)
@@ -251,6 +279,21 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(EpisodeFailed) as failed:
                 await self.work([failure, failure], Tools())
             self.assertEqual(failed.exception.code, "MODEL_ERROR")
+
+    async def test_a_call_too_many_without_an_answer_ends_the_session(self) -> None:
+        mail = message(use("helm_mail_send", {"to": "a"}))
+        # The gateway says 504 when it sent the call on and no answer came.
+        for gone in (httpx.ReadError("gone"), httpx.Response(504)):
+            session = await self.work([gone, mail, gone, DONE], Tools(), unanswered_left=2)
+            self.assertEqual(session.tracker.report, REPORT)
+            for left, replies in ((2, [gone, mail, gone, mail, gone]), (0, [gone] * 6)):
+                with self.assertRaises(EpisodeFailed) as failed:
+                    await self.work(list(replies), Tools(), unanswered_left=left)
+                self.assertEqual(failed.exception.code, "MODEL_ERROR")
+                self.assertIn("brought no answer", str(failed.exception))
+                self.assertEqual(len(self.requests), 5 if left else 1)
+        # A provider that is down took no call, so nothing is lost.
+        await self.work([httpx.Response(503), DONE], Tools(), unanswered_left=0)
 
     async def test_busy_provider_is_waited_for_as_it_asks(self) -> None:
         busy = httpx.Response(429, headers={"retry-after": "7"})
@@ -281,6 +324,43 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("secret", failed.exception.message)
             self.assertEqual(len(tools.sent), 1)
             self.assertEqual(self.slept, [])
+
+    async def test_a_work_near_the_end_of_its_money_still_reports(self) -> None:
+        # The gateway's rule: it reserves the price of the longest answer and refuses what does not fit
+        # into 1.00 dollar. The session really costs 0.45.
+        said = {"type": "function_call", "call_id": "c", "name": "helm_work_report"}
+        report = {**said, "arguments": json.dumps(REPORT)}
+        look = {**said, "name": "helm_record_list", "arguments": "{}"}
+        chat_look = chat(part("{}", "helm_record_list", index=0, id="c"), stop="stop")
+        chat_done = chat(part(json.dumps(REPORT), "helm_work_report", index=0, id="c"), stop="stop")
+
+        def whole(call: dict[str, Any]) -> bytes:
+            return sse({"type": "response.completed", "response": {"output": [call]}})
+
+        for api, field, reading, done in (
+            ("anthropic-messages", "max_tokens", message(use("helm_record_list", {})), DONE),
+            ("openai-responses", "max_output_tokens", whole(look), whole(report)),
+            ("openai-chat-completions", "max_tokens", sse(*chat_look), sse(*chat_done)),
+        ):
+            spent, turns = 0.0, [(0.20, reading), (0.20, reading), (0.05, done)]
+
+            def gateway(body: dict[str, Any], field: str = field, turns: Any = turns) -> Any:
+                nonlocal spent
+                if spent + 0.30 + body[field] * 10e-6 > 1.0:
+                    return httpx.Response(403, headers={"X-Helm-Reason-Code": "BUDGET_EXCEEDED"})
+                price, answer = turns.pop(0)
+                spent += price
+                return httpx.Response(200, content=answer)
+
+            model = {**document()["model"], "api": api, "max_output_tokens": 32_000}
+            replies = [gateway] * 4
+            tools = Tools({"status": "succeeded"}, {"status": "succeeded"})
+            session = await self.work(replies, tools, model=model)
+            self.assertEqual(session.tracker.report, REPORT)
+            self.assertEqual(round(spent, 2), 0.45)
+            self.assertEqual([r[field] for r in self.requests], [32_000] * 3 + [16_000])
+            self.assertNotIn(engine.MONEY_ENDS, json.dumps(self.requests[2]))
+            self.assertEqual(json.dumps(self.requests[3]).count(engine.MONEY_ENDS), 1)
 
     async def test_lost_answer_is_asked_for_again_with_the_same_request(self) -> None:
         for lost in (httpx.ReadError("gone"), httpx.Response(502), httpx.Response(200, text="<")):
@@ -523,10 +603,40 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
                 await SLEEP(0.02)
             yield DONE
 
+        # Pings alone are no answer: the first request is left. The second one waits for the whole time.
         for sign in (sse({"type": "ping"}), b": keep-alive\n\n"):
-            with patch.object(engine, "QUIET_SECONDS", 0.1):
-                session = await self.work([httpx.Response(200, content=thinks(sign))], Tools())
+            with (
+                patch.object(engine, "FIRST_EVENT_SECONDS", 0.1),
+                patch.object(engine, "QUIET_SECONDS", 0.1),
+            ):
+                replies = [httpx.Response(200, content=thinks(sign)) for _ in range(2)]
+                session = await self.work(replies, Tools())
             self.assertEqual(session.tracker.report, REPORT)
+            said = [e for e in self.events if "Asking again." in str(e)]
+            self.assertEqual((len(self.requests), len(said)), (2, 1))
+
+    async def test_an_answer_that_grows_is_not_left(self) -> None:
+        async def grows() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            for _ in range(10):
+                yield sse({"type": "content_block_start", "index": 9, "content_block": {}})
+                await SLEEP(0.02)
+            yield DONE
+
+        with (
+            patch.object(engine, "QUIET_SECONDS", 0.1),
+            patch.object(
+                engine.DIALECTS["anthropic-messages"].__class__,
+                "read",
+                lambda self,
+                events,
+                read=engine.DIALECTS["anthropic-messages"].__class__.read: read(
+                    self, [e for e in events if e.get("index") != 9]
+                ),
+            ),
+        ):
+            session = await self.work([httpx.Response(200, content=grows())], Tools())
+        self.assertEqual((session.tracker.report, len(self.requests)), (REPORT, 1))
 
     async def test_a_model_that_only_thinks_is_not_asked_again(self) -> None:
         async def pings() -> Any:
@@ -570,11 +680,57 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             await SLEEP(60)
 
         for first in ((), (sse({"type": "ping"}),)):
-            with patch.object(engine, "QUIET_SECONDS", 0.05):
+            with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
                 lost = httpx.Response(200, content=silent(*first))
                 session = await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
             self.assertEqual(session.tracker.report, REPORT)
             self.assertEqual(len(self.requests), 2)
+
+    async def test_an_answer_that_began_is_waited_for_longer_than_one_that_did_not(self) -> None:
+        async def begins() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            await SLEEP(0.15)
+            yield DONE
+
+        with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
+            await self.work([httpx.Response(200, content=begins())], Tools())
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_a_thought_without_text_is_waited_for(self) -> None:
+        # Claude leaves out the text of a thought by default: the block opens, and pings follow until it ends.
+        async def thinks() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            for _ in range(15):
+                yield sse({"type": "ping"})
+                await SLEEP(0.02)
+            yield DONE
+
+        with patch.object(engine, "QUIET_SECONDS", 0.1):
+            session = await self.work([httpx.Response(200, content=thinks())], Tools())
+        self.assertEqual((session.tracker.report, len(self.requests)), (REPORT, 1))
+
+    async def test_an_answer_that_began_and_stopped_is_left(self) -> None:
+        async def stops() -> Any:
+            yield sse({"type": "message_start", "message": {}})
+            yield sse({"type": "ping"})
+            await SLEEP(60)
+
+        with patch.object(engine, "QUIET_SECONDS", 0.1):
+            lost = httpx.Response(200, content=stops())
+            with self.assertLogs("helm_worker.engine", "WARNING") as told:
+                await asyncio.wait_for(self.work([lost, DONE], Tools()), 5)
+        self.assertEqual(len(self.requests), 2)
+        self.assertRegex(told.output[0], r"1 events and 1 pings in 0 s, the last byte 0 s ago")
+
+    async def test_the_second_request_starts_at_once(self) -> None:
+        async def pings() -> Any:
+            while True:
+                yield sse({"type": "ping"})
+                await SLEEP(0.01)
+
+        with patch.object(engine, "FIRST_EVENT_SECONDS", 0.05):
+            await self.work([httpx.Response(200, content=pings()), DONE], Tools())
+        self.assertEqual((len(self.requests), self.slept), (2, [0]))
 
     async def test_effort_goes_into_the_field_of_each_api(self) -> None:
         said = {
@@ -651,11 +807,19 @@ class SettingTest(unittest.TestCase):
 
     def test_the_setting_reaches_the_engine(self) -> None:
         with (
-            patch.dict(os.environ, {"HELM_WORKER_EFFORT": "low"}),
+            patch.dict(
+                os.environ, {"HELM_WORKER_EFFORT": "low", "HELM_WORKER_UNANSWERED_LEFT": "1"}
+            ),
             patch("helm_worker_runtime.serve_worker") as serve,
         ):
             runpy.run_module("helm_worker", run_name="__main__")
-        self.assertEqual(serve.call_args.args[2].keywords, {"effort": "low"})
+        self.assertEqual(serve.call_args.args[2].keywords, {"effort": "low", "unanswered_left": 1})
+
+    def test_the_bound_on_lost_answers_is_one_digit(self) -> None:
+        for wrong in ("", "-1", "10", "two"):
+            with self.assertRaises(SystemExit, msg=wrong):
+                unanswered_setting({"HELM_WORKER_UNANSWERED_LEFT": wrong})
+        self.assertIsNone(unanswered_setting({}))
 
 
 class EndTest(unittest.TestCase):
