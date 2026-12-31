@@ -33,6 +33,7 @@ test-js:
 EXECUTOR_PACKAGES := core $(filter-out core,$(notdir $(patsubst %/,%,$(wildcard executors/*/))))
 
 test-executors:
+	node --test plugins/openclaw/test/source-review.test.mjs
 	@for p in $(EXECUTOR_PACKAGES); do \
 	  if [ -f executors/$$p/package.json ]; then \
 	    echo "==> executors/$$p"; \
