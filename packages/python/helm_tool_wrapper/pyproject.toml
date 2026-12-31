@@ -13,18 +13,14 @@ dev = [
   "build==1.4.4",
   "mypy==1.19.1",
   "packaging==26.3",
-  "pytest==8.4.2",
   "ruff==0.13.3",
   "tomli==2.4.1; python_version < '3.11'",
   "twine==6.2.0",
 ]
 
 [build-system]
-requires = ["setuptools==82.0.1"]
-build-backend = "setuptools.build_meta"
-
-[tool.setuptools.packages.find]
-include = ["helm_tool_wrapper*"]
+requires = ["flit_core==4.2.0"]
+build-backend = "flit_core.buildapi"
 
 [tool.ruff]
 line-length = 100
