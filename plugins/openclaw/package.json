@@ -9,6 +9,18 @@
   "exports": {".": "./dist/index.mjs", "./runtime": "./dist/runtime.mjs"},
   "files": ["dist", "openclaw.plugin.json", "LICENSE", "README.md"],
   "openclaw": {"extensions": ["./dist/index.mjs"]},
+  "overrides": {
+    "openclaw": {
+      "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
+      "linkedom": {"htmlparser2": "11.0.0"},
+      "minimatch": "11.0.31",
+      "semver": "7.8.6",
+      "tar": "8.2.1",
+      "undici": "8.12.2",
+      "ws": "8.23.4",
+      "zod": "4.6.6"
+    }
+  },
   "scripts": {
     "build": "node scripts/assemble.mjs",
     "test": "node --test --test-timeout=15000 test/*.test.mjs",
@@ -16,6 +28,6 @@
   },
   "peerDependencies": {"openclaw": "2026.9.6"},
   "devDependencies": {"openclaw": "2026.9.6"},
-  "dependencies": {"@openclaw/ai": "2026.9.6", "@modelcontextprotocol/sdk": "1.31.0"},
+  "dependencies": {"@openclaw/ai": "2026.9.6", "@modelcontextprotocol/sdk": "1.32.0"},
   "repository": {"type": "git", "url": "https://github.com/Mindburn-Labs/helm-agent-integrations", "directory": "plugins/openclaw"}
 }
