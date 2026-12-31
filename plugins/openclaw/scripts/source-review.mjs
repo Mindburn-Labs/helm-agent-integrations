@@ -10,8 +10,8 @@ export const plugin = resolve(root, "plugins/openclaw");
 export const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, {cwd: root, maxBuffer: 4 * 1024 * 1024});
 
-// Pin the application, build commands, tool names and major lines. CI checks the
-// exact dev-only resolutions separately with npm ci, audit and the consumer test.
+// Pin the application, build commands, tool names and major lines. This holds on
+// every pull request; reviewedTools pins the exact build tools for packaging.
 export function sourceReview(files, directory) {
   const pkg = JSON.parse(files.get(directory + "/package.json"));
   const lock = JSON.parse(files.get(directory + "/package-lock.json"));
@@ -33,6 +33,14 @@ export function sourceReview(files, directory) {
   digests[directory + "/package.json"] = hash(JSON.stringify(pkg));
   digests[directory + "/package-lock.json"] = hash(JSON.stringify(lock));
   return hash(JSON.stringify(digests));
+}
+
+// The compiler writes the shipped JavaScript, so a package is assembled only with
+// the reviewed lock. A weekly tool update passes CI and waits here for a review.
+export function reviewedTools({pins, inputs}) {
+  if (inputs[pins.core.directory + "/package-lock.json"] !== pins.core.lock) {
+    throw new Error("Unreviewed executor build tools: review the lock, then update source-pins.json");
+  }
 }
 
 export function hostVersion(pkg, lock) {

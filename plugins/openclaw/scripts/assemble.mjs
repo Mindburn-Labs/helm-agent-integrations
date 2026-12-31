@@ -2,9 +2,10 @@
 // transport copy in this plugin's source. Parent qualification builds core first.
 import {cp, mkdir, readFile, readdir, rm, writeFile} from "node:fs/promises";
 import {join, relative} from "node:path";
-import {hash, plugin, root, verifiedInputs} from "./source-review.mjs";
+import {hash, plugin, reviewedTools, root, verifiedInputs} from "./source-review.mjs";
 
 const {pins, inputs, boundary} = await verifiedInputs();
+reviewedTools({pins, inputs});
 const output = join(plugin, "dist");
 const coreDist = join(root, pins.core.directory, "dist");
 await readFile(join(coreDist, "index.js"));

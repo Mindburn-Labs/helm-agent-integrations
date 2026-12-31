@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
-import {hostVersion, sourceReview, verifiedInputs} from "../scripts/source-review.mjs";
+import {hostVersion, reviewedTools, sourceReview, verifiedInputs} from "../scripts/source-review.mjs";
 
 test("dev patches keep source approval while code, scripts, majors and runtime changes require review", async () => {
   const {pins} = await verifiedInputs();
@@ -42,4 +42,12 @@ test("the manifest follows the exact host and rejects split SDK updates", async 
   assert.equal(pins.openclaw, pkg.peerDependencies.openclaw);
   lock.packages["node_modules/@openclaw/ai"].version = "0.0.0";
   assert.throws(() => hostVersion(pkg, lock), /must agree/);
+});
+
+test("packaging refuses build tools that nobody reviewed", async () => {
+  const {pins, inputs} = await verifiedInputs();
+  reviewedTools({pins, inputs});
+  assert.throws(() => reviewedTools({pins, inputs: {...inputs, "executors/core/package-lock.json": "0".repeat(64)}}),
+    /Unreviewed executor build tools/);
+  assert.throws(() => reviewedTools({pins: {...pins, core: {...pins.core, lock: undefined}}, inputs}), /Unreviewed executor build tools/);
 });

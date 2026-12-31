@@ -33,13 +33,13 @@ test-js:
 EXECUTOR_PACKAGES := core $(filter-out core,$(notdir $(patsubst %/,%,$(wildcard executors/*/))))
 
 test-executors:
-	node --test plugins/openclaw/test/source-review.test.mjs
 	@for p in $(EXECUTOR_PACKAGES); do \
 	  if [ -f executors/$$p/package.json ]; then \
 	    echo "==> executors/$$p"; \
 	    (cd executors/$$p && npm ci && npm test) || exit 1; \
 	  fi; \
 	done
+	cd plugins/openclaw && npm ci --ignore-scripts && npm test
 
 test-python:
 	python3 -m unittest discover packages/python/helm_tool_wrapper/tests
