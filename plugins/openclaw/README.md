@@ -1,9 +1,10 @@
 # Native OpenClaw plugin
 
 This HELM-compatible plugin registers native tools, hooks and a Responses
-provider through the published OpenClaw 2026.9.6 plugin SDK. It reuses the
-executor core at `611e9f14` and the qualified worker transport boundary at
-`c43eb189`. It creates no Agent, A2A server, device-auth flow or effect ledger.
+provider through the OpenClaw plugin SDK. Use the exact `openclaw` peer version
+in [package.json](package.json). The build checks the executor core and worker
+transport boundary against the repository's `source-pins.json` and records their
+digests in `dist/source-manifest.json`.
 Its npm target is `@mindburn/helm-openclaw`, licensed Apache-2.0.
 
 ## Runtime binding
@@ -100,7 +101,7 @@ npm pack --ignore-scripts
 ```
 
 Assembly copies the canonical compiled core and worker boundary into the
-tarball, verifies their immutable source pins, and records source/output
+tarball, checks the reviewed core and worker boundary, and records source/output
 digests. It requires no unpublished `@mindburn` dependency, runtime source
 checkout, credential file or installer script in the published package.
 
@@ -114,7 +115,7 @@ does not edit that shared workflow or claim those gates passed.
 The SDK API is experimental and pinned. Source references are
 [native plugin entry](https://docs.openclaw.ai/plugins/sdk-overview),
 [plugin manifest](https://docs.openclaw.ai/plugins/manifest) and
-the installed `openclaw2026.9.6` declarations for tool contexts, hooks and
+the declarations for the exact `openclaw` peer version in `package.json` for tool contexts, hooks and
 provider stream factories. OCE installer catalog acceptance remains a
 separate host integration check.
 

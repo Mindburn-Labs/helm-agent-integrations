@@ -1,29 +1,11 @@
 // Package the existing source-owned implementations; never maintain an auth or
 // transport copy in this plugin's source. Parent qualification builds core first.
-import {createHash} from "node:crypto";
-import {execFileSync} from "node:child_process";
 import {cp, mkdir, readFile, readdir, rm, writeFile} from "node:fs/promises";
-import {dirname, join, relative, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join, relative} from "node:path";
+import {hash, plugin, root, verifiedInputs} from "./source-review.mjs";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const plugin = join(root, "plugins/openclaw"), output = join(plugin, "dist");
-const pins = JSON.parse(await readFile(join(plugin, "source-pins.json"), "utf8"));
-const git = (...args) => execFileSync("git", args, {cwd: root, maxBuffer: 4 * 1024 * 1024});
-const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const inputs = {};
-const sourcePaths = git("ls-tree", "-r", "--name-only", pins.core.commit, pins.core.directory).toString().trim().split("\n");
-for (const path of sourcePaths) {
-  if (hash(await readFile(join(root, path))) !== hash(git("show", `${pins.core.commit}:${path}`))) {
-    throw new Error("Executor core differs from the immutable package source pin: " + path);
-  }
-  inputs[path] = hash(await readFile(join(root, path)));
-}
-const boundary = await readFile(join(root, pins.boundary.path));
-if (hash(boundary) !== hash(git("show", `${pins.boundary.commit}:${pins.boundary.path}`))) {
-  throw new Error("Worker transport boundary differs from its qualified source pin");
-}
-inputs[pins.boundary.path] = hash(boundary);
+const {pins, inputs, boundary} = await verifiedInputs();
+const output = join(plugin, "dist");
 const coreDist = join(root, pins.core.directory, "dist");
 await readFile(join(coreDist, "index.js"));
 await rm(output, {recursive: true, force: true});
