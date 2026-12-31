@@ -15,6 +15,9 @@ const correlation = (value) => typeof value === "string" && value.length > 0 && 
 const transmittedHeaders = new Set(["accept", "content-type", "mcp-protocol-version", "mcp-session-id", "last-event-id"]);
 const NATIVE_POLICY_SOURCE = "openclaw.helm.before_tool_call";
 const MAX_TOOL_CALLS = 256;
+// The worker contract's rule for every adapter: these tools act on the episode's
+// own work item, never on a target that the model typed.
+const SELF_TARGETED = ["helm_work_get", "helm_work_report", "helm_work_request_input"];
 
 let installedModelHost;
 function installModelTransport() {
@@ -108,7 +111,8 @@ export function createRuntime(raw, dependencies = {}) {
         base_url: profile.edgeOrigin, mcp_url: profile.edgeOrigin + "/mcp", max_output_tokens: profile.maxOutputTokens,
         // status.seconds_left is already corrected for the control plane clock.
         deadline_ms: Date.now() + (await remainingSeconds()) * 1000,
-        allowed: profile.grantedTools, system: "", user: ""});
+        allowed: profile.grantedTools, system: "", user: "",
+        targets: Object.fromEntries(SELF_TARGETED.map((name) => [name, "work:" + binding.workItemId]))});
       guardedFetch = gatewayFetch(config, authorizedFetch, abort.signal);
       client = dependencies.client ?? new Client({name: "mindburn-helm-openclaw", version: "0.1.0"});
       if (!dependencies.client) {
@@ -205,6 +209,10 @@ export function createRuntime(raw, dependencies = {}) {
       execute: async (callId, args, signal) => {
         assertSession(context); context.assertInvocationCurrent();
         if (calls++ >= MAX_TOOL_CALLS || Buffer.byteLength(JSON.stringify(args)) > MAX_RESPONSE_BYTES) throw new Error("HELM tool call bound");
+        const bound = config.targets[tool.name];
+        if (bound && args?.target !== undefined && args.target !== bound) {
+          throw new Error(`In this episode ${tool.name} acts only on ${bound}`);
+        }
         await assertBinding(); context.assertInvocationCurrent();
         const combined = AbortSignal.any([abort.signal, signal].filter(Boolean));
         combined.throwIfAborted();

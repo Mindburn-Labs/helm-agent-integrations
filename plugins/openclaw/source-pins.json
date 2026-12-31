@@ -1,5 +1,4 @@
 {
-  "core": {"commit": "611e9f14d5f9f61a83775e95b336c386bc72c143", "directory": "executors/core"},
-  "boundary": {"commit": "c43eb189d46269456c5bb542496f52ff886e2a53", "path": "workers/openclaw/boundary.mjs"},
-  "openclaw": "2026.9.6"
+  "core": {"review": "40b7a6b652c73c28321794afbe3b6f112329880089c47ae33ea78635122eb81c", "lock": "a548caa7b0a7e8a2d8c1831d7726a544f87771552c2df91eb5b1ecf838396ef3", "directory": "executors/core"},
+  "boundary": {"blob": "00713d6b0fec21e60d425354db0474924f1ca3f6", "path": "workers/openclaw/boundary.mjs"}
 }

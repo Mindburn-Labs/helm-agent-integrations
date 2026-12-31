@@ -118,6 +118,15 @@ test("actual MCP schema and refusal survive unchanged; no direct provider effect
   assert.ok(Number.isFinite(Date.parse(observation.external_verdict.observed_at)));
 });
 
+test("a work tool reaches the gateway only for the episode's own work item", async (t) => {
+  const f = await prepared(t, (f) => { f.profile.grantedTools = ["helm_work_report"]; });
+  const own = "work:" + f.episode.work_item_id, tool = f.runtime.factory(f.context)[0];
+  await assert.rejects(tool.execute(randomUUID(), {target: "work:" + randomUUID()}), new RegExp("acts only on " + own));
+  assert.equal(f.calls.length, 0);
+  await tool.execute(randomUUID(), {target: own, arguments: {}});
+  assert.deepEqual(f.calls.map((call) => call.arguments.target), [own]);
+});
+
 test("native ALLOW is observed before MCP and cannot override its EFFECT_OUT_OF_SCOPE refusal", async (t) => {
   const f = await prepared(t);
   const callId = randomUUID(), args = {target: "github.com/Mindburn-Labs/helm-qa-sandbox", arguments: {title: "out of scope"}};

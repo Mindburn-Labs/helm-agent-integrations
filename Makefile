@@ -39,6 +39,7 @@ test-executors:
 	    (cd executors/$$p && npm ci && npm test) || exit 1; \
 	  fi; \
 	done
+	cd plugins/openclaw && npm ci --ignore-scripts && npm test
 
 test-python:
 	python3 -m unittest discover packages/python/helm_tool_wrapper/tests

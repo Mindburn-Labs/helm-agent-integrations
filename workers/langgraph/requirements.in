@@ -1,5 +1,7 @@
 jsonschema==4.26.0
-langgraph==1.2.12
+langgraph==1.2.14
+langgraph-sdk==0.4.16
+langsmith==0.16.11
 langchain-openai==1.6.6
 langchain-anthropic==1.7.5
 langchain-mcp-adapters==0.3.2
